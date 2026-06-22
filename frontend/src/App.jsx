@@ -1,8 +1,16 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react'
 import ChatMessage from './components/ChatMessage.jsx'
 import ReindexButton from './components/ReindexButton.jsx'
-import StatusBar from './components/StatusBar.jsx'
-import IndexErrorsPanel from './components/IndexErrorsPanel.jsx'
+import RightSidebar from './components/RightSidebar.jsx'
+import ChatHistorySidebar from './components/ChatHistorySidebar.jsx'
+import { sourceKey } from './utils/documents.js'
+import {
+  loadSessions,
+  createEmptySession,
+  deriveTitle,
+  upsertSession,
+  removeSession,
+} from './utils/chatHistory.js'
 
 const HINT_QUESTIONS = [
   'What is Biosafety?',
@@ -18,29 +26,71 @@ function Toast({ message, type, onHide }) {
   return <div className={`toast ${type}`}>{message}</div>
 }
 
+function initState() {
+  const sessions = loadSessions()
+  if (sessions.length === 0) {
+    const session = createEmptySession()
+    return {
+      sessions: [session],
+      activeSessionId: session.id,
+      messages: [],
+    }
+  }
+  const active = sessions[0]
+  return {
+    sessions,
+    activeSessionId: active.id,
+    messages: active.messages ?? [],
+  }
+}
+
 export default function App() {
-  const [messages, setMessages]           = useState([])
-  const [input, setInput]                 = useState('')
-  const [loading, setLoading]             = useState(false)
-  const [toast, setToast]                 = useState(null)
-  const [statusRefresh, setStatusRefresh] = useState(0)
-  const [errorsOpen, setErrorsOpen]         = useState(false)
+  const initial = useRef(initState()).current
+
+  const [sessions, setSessions]               = useState(initial.sessions)
+  const [activeSessionId, setActiveSessionId] = useState(initial.activeSessionId)
+  const [messages, setMessages]               = useState(initial.messages)
+  const [input, setInput]                     = useState('')
+  const [loading, setLoading]                 = useState(false)
+  const [toast, setToast]                     = useState(null)
+  const [statusRefresh, setStatusRefresh]     = useState(0)
+  const [selectedSource, setSelectedSource]   = useState(null)
+  const [selectedSourceKey, setSelectedSourceKey] = useState(null)
 
   const chatEndRef  = useRef(null)
   const textareaRef = useRef(null)
 
-  // Auto-scroll to bottom on new messages
+  const persistCurrentSession = useCallback((msgs) => {
+    if (!activeSessionId) return
+    setSessions(prev => {
+      const now = new Date().toISOString()
+      const existing = prev.find(s => s.id === activeSessionId)
+      const session = {
+        ...(existing || createEmptySession()),
+        id: activeSessionId,
+        title: deriveTitle(msgs),
+        updatedAt: now,
+        messages: msgs,
+      }
+      return upsertSession(prev, session)
+    })
+  }, [activeSessionId])
+
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
-  // Auto-resize textarea
   useEffect(() => {
     const ta = textareaRef.current
     if (!ta) return
     ta.style.height = 'auto'
     ta.style.height = Math.min(ta.scrollHeight, 140) + 'px'
   }, [input])
+
+  useEffect(() => {
+    if (loading) return
+    persistCurrentSession(messages)
+  }, [messages, loading, persistCurrentSession])
 
   const showToast = useCallback((msg, type = 'success') => {
     setToast({ message: msg, type })
@@ -49,6 +99,60 @@ export default function App() {
   const handleStatusRefresh = useCallback(() => {
     setStatusRefresh(n => n + 1)
   }, [])
+
+  const handleSourceSelect = useCallback((source) => {
+    setSelectedSource(source)
+    setSelectedSourceKey(sourceKey(source))
+  }, [])
+
+  const handleClearDocument = useCallback(() => {
+    setSelectedSource(null)
+    setSelectedSourceKey(null)
+  }, [])
+
+  const handleSelectSession = useCallback((sessionId) => {
+    if (loading || sessionId === activeSessionId) return
+    const session = sessions.find(s => s.id === sessionId)
+    if (!session) return
+    setActiveSessionId(sessionId)
+    setMessages(session.messages ?? [])
+    handleClearDocument()
+  }, [loading, activeSessionId, sessions, handleClearDocument])
+
+  const handleNewChat = useCallback(() => {
+    if (loading) return
+    const empty = sessions.find(s => s.messages.length === 0)
+    if (empty) {
+      setActiveSessionId(empty.id)
+      setMessages([])
+    } else {
+      const session = createEmptySession()
+      setSessions(prev => upsertSession(prev, session))
+      setActiveSessionId(session.id)
+      setMessages([])
+    }
+    handleClearDocument()
+  }, [loading, sessions, handleClearDocument])
+
+  const handleDeleteSession = useCallback((sessionId) => {
+    if (loading) return
+    const next = removeSession(sessions, sessionId)
+    if (sessionId === activeSessionId) {
+      if (next.length === 0) {
+        const session = createEmptySession()
+        setSessions([session])
+        setActiveSessionId(session.id)
+        setMessages([])
+      } else {
+        setSessions(next)
+        setActiveSessionId(next[0].id)
+        setMessages(next[0].messages ?? [])
+      }
+      handleClearDocument()
+    } else {
+      setSessions(next)
+    }
+  }, [loading, sessions, activeSessionId, handleClearDocument])
 
   async function sendMessage(question) {
     const q = (question || input).trim()
@@ -110,13 +214,8 @@ export default function App() {
     }
   }
 
-  function clearChat() {
-    setMessages([])
-  }
-
   return (
     <div className="app">
-      {/* ── Header ───────────────────────────────────────────────── */}
       <header className="header">
         <div>
           <div className="header-title">
@@ -135,78 +234,82 @@ export default function App() {
             onToast={showToast}
             onStatusRefresh={handleStatusRefresh}
           />
-          {messages.length > 0 && (
-            <button
-              className="reindex-btn"
-              onClick={clearChat}
-              title="Clear conversation"
-            >
-              🗑 Clear
-            </button>
-          )}
         </div>
       </header>
 
-      {/* ── Status bar ───────────────────────────────────────────── */}
-      <StatusBar
-        refreshTrigger={statusRefresh}
-        errorsOpen={errorsOpen}
-        onToggleErrors={() => setErrorsOpen(o => !o)}
-      />
-      <IndexErrorsPanel open={errorsOpen} refreshTrigger={statusRefresh} />
-
-      {/* ── Chat area ────────────────────────────────────────────── */}
-      <main className="chat-area">
-        {messages.length === 0 ? (
-          <div className="empty-state">
-            <div className="big-icon">🧠</div>
-            <h2>Biosafety &amp; Company Knowledge Assistant</h2>
-            <p>
-              Ask any question about Biosafety documentation.
-              Answers are grounded exclusively in the indexed files.
-            </p>
-            <div className="empty-hints">
-              {HINT_QUESTIONS.map((q, i) => (
-                <span
-                  key={i}
-                  className="hint-chip"
-                  onClick={() => sendMessage(q)}
-                >
-                  {q}
-                </span>
-              ))}
-            </div>
-          </div>
-        ) : (
-          messages.map(msg => (
-            <ChatMessage key={msg.id} message={msg} />
-          ))
-        )}
-        <div ref={chatEndRef} />
-      </main>
-
-      {/* ── Input bar ────────────────────────────────────────────── */}
-      <div className="input-bar">
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          value={input}
-          onChange={e => setInput(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder="Ask a question about your documents… (Enter to send, Shift+Enter for new line)"
+      <div className="main-layout">
+        <ChatHistorySidebar
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          onSelectSession={handleSelectSession}
+          onNewChat={handleNewChat}
+          onDeleteSession={handleDeleteSession}
           disabled={loading}
         />
-        <button
-          className="send-btn"
-          onClick={() => sendMessage()}
-          disabled={loading || !input.trim()}
-          title="Send (Enter)"
-        >
-          {loading ? <span className="spin">⟳</span> : '➤'}
-        </button>
+
+        <div className="chat-column">
+          <main className="chat-area">
+            {messages.length === 0 ? (
+              <div className="empty-state">
+                <div className="big-icon">🧠</div>
+                <h2>Biosafety &amp; Company Knowledge Assistant</h2>
+                <p>
+                  Ask any question about Biosafety documentation.
+                  Answers are grounded exclusively in the indexed files.
+                </p>
+                <div className="empty-hints">
+                  {HINT_QUESTIONS.map((q, i) => (
+                    <span
+                      key={i}
+                      className="hint-chip"
+                      onClick={() => sendMessage(q)}
+                    >
+                      {q}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              messages.map(msg => (
+                <ChatMessage
+                  key={msg.id}
+                  message={msg}
+                  selectedSourceKey={selectedSourceKey}
+                  onSourceSelect={handleSourceSelect}
+                />
+              ))
+            )}
+            <div ref={chatEndRef} />
+          </main>
+
+          <div className="input-bar">
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={input}
+              onChange={e => setInput(e.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder="Ask a question about your documents… (Enter to send, Shift+Enter for new line)"
+              disabled={loading}
+            />
+            <button
+              className="send-btn"
+              onClick={() => sendMessage()}
+              disabled={loading || !input.trim()}
+              title="Send (Enter)"
+            >
+              {loading ? <span className="spin">⟳</span> : '➤'}
+            </button>
+          </div>
+        </div>
+
+        <RightSidebar
+          refreshTrigger={statusRefresh}
+          selectedSource={selectedSource}
+          onClearDocument={handleClearDocument}
+        />
       </div>
 
-      {/* ── Toast notification ───────────────────────────────────── */}
       {toast && (
         <Toast
           message={toast.message}

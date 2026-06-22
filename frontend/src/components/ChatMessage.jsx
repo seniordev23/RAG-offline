@@ -2,12 +2,13 @@ import React, { useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import SourceCard from './SourceCard.jsx'
+import { sourceKey } from '../utils/documents.js'
 
 /**
  * ChatMessage — renders one chat bubble (user or assistant).
  * For assistant messages, also renders the collapsible sources panel.
  */
-export default function ChatMessage({ message }) {
+export default function ChatMessage({ message, selectedSourceKey, onSourceSelect }) {
   const { role, content, sources, loading } = message
   const [showSources, setShowSources] = useState(false)
 
@@ -53,7 +54,13 @@ export default function ChatMessage({ message }) {
             {showSources && (
               <div className="sources-list">
                 {sources.map((src, i) => (
-                  <SourceCard key={i} source={src} index={i + 1} />
+                  <SourceCard
+                    key={sourceKey(src)}
+                    source={src}
+                    index={i + 1}
+                    selected={selectedSourceKey === sourceKey(src)}
+                    onSelect={onSourceSelect}
+                  />
                 ))}
               </div>
             )}

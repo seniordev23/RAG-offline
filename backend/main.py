@@ -15,10 +15,12 @@ Run with:
 
 from __future__ import annotations
 
+import mimetypes
 import threading
+from pathlib import Path
 from typing import List
 
-from flask import Flask, Response, jsonify, request, stream_with_context
+from flask import Flask, Response, jsonify, request, send_file, stream_with_context
 from flask_cors import CORS
 from loguru import logger
 
@@ -76,6 +78,23 @@ def _source_to_dict(r: SearchResult) -> dict:
         "page_number": r.page_number,   # "N" or "N-M" for PDFs; None for other files
         "snippet": r.text[:200] + ("…" if len(r.text) > 200 else ""),
     }
+
+
+def _resolve_doc_path(rel_path: str) -> Path | None:
+    """Resolve a relative docs path safely (blocks path traversal)."""
+    if not rel_path or rel_path.startswith(("/", "\\")) or ".." in Path(rel_path).parts:
+        return None
+
+    docs_root = settings.docs_dir.resolve()
+    target = (docs_root / rel_path).resolve()
+    try:
+        target.relative_to(docs_root)
+    except ValueError:
+        return None
+
+    if not target.is_file():
+        return None
+    return target
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -195,6 +214,22 @@ def list_sources():
     return jsonify({"total": len(files), "files": files})
 
 
+@app.get("/api/documents/<path:filepath>")
+def get_document(filepath: str):
+    """Serve a document file from docs_dir (for in-app PDF preview)."""
+    target = _resolve_doc_path(filepath)
+    if target is None:
+        return jsonify({"error": "Document not found."}), 404
+
+    mime, _ = mimetypes.guess_type(str(target))
+    return send_file(
+        target,
+        mimetype=mime or "application/octet-stream",
+        as_attachment=False,
+        download_name=target.name,
+    )
+
+
 @app.get("/")
 def root():
     return jsonify({
@@ -203,6 +238,7 @@ def root():
         "reindex": "POST /api/reindex",
         "status": "GET /api/status",
         "sources": "GET /api/sources",
+        "documents": "GET /api/documents/<path>",
     })
 
 

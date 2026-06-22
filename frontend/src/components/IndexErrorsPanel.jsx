@@ -3,7 +3,7 @@ import React, { useEffect, useState, useCallback } from 'react'
 /**
  * IndexErrorsPanel — lists files that failed indexing with error_message.
  */
-export default function IndexErrorsPanel({ open, refreshTrigger }) {
+export default function IndexErrorsPanel({ open, refreshTrigger, variant = 'inline' }) {
   const [errors, setErrors] = useState([])
   const [loading, setLoading] = useState(false)
 
@@ -32,7 +32,7 @@ export default function IndexErrorsPanel({ open, refreshTrigger }) {
   if (!open) return null
 
   return (
-    <div className="index-errors-panel">
+    <div className={`index-errors-panel${variant === 'sidebar' ? ' sidebar-variant' : ''}`}>
       <div className="index-errors-header">
         <span>Indexing failures</span>
         <span className="index-errors-count">
