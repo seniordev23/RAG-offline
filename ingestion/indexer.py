@@ -101,7 +101,12 @@ def _ingest_file(
     # ── Parse ────────────────────────────────────────────────────────────────
     text = parse_file(file_path)
     if text is None:
-        mark_error(rel_path, md5, size, "parse_failed")
+        suffix = file_path.suffix.lower()
+        if suffix == ".pdf":
+            msg = "parse_failed: no extractable text (empty or scanned PDF?)"
+        else:
+            msg = "parse_failed: no extractable text"
+        mark_error(rel_path, md5, size, msg)
         return -1
 
     # ── Chunk ────────────────────────────────────────────────────────────────
@@ -112,7 +117,7 @@ def _ingest_file(
         chunk_overlap=settings.chunk_overlap,
     )
     if not chunks:
-        mark_error(rel_path, md5, size, "no_chunks")
+        mark_error(rel_path, md5, size, "no_chunks: text parsed but chunker produced nothing")
         return -1
 
     # ── Embed ────────────────────────────────────────────────────────────────
@@ -221,6 +226,10 @@ def run_incremental_index(
                     errors_now += 1
             except Exception as e:
                 logger.exception(f"Unexpected error indexing {file_path}: {e}")
+                rel_path = str(file_path.relative_to(docs_root))
+                size = file_path.stat().st_size
+                md5 = compute_md5(file_path)
+                mark_error(rel_path, md5, size, f"unexpected_error: {e}")
                 errors_now += 1
             pbar.update(1)
 

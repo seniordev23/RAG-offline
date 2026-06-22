@@ -396,10 +396,20 @@ Qdrant stores vectors on disk (SSD recommended), not in RAM.
 |---|---|---|
 | `POST` | `/api/chat` | Ask a question, get answer + sources |
 | `POST` | `/api/reindex` | Trigger re-indexing |
-| `GET` | `/api/status` | Health check + stats |
-| `GET` | `/api/sources` | List all indexed files |
+| `GET` | `/api/status` | Health check + stats (includes `indexing.recent_errors`) |
+| `GET` | `/api/sources` | List tracked files (`?status=error` for failures only) |
 
-### Example API call
+Each file in `/api/sources` includes an `error_message` field when indexing failed (null for successful files). The web UI status bar shows **⚠ N indexing errors** — click to expand the error list.
+
+### Example API calls
+
+```bash
+# List only failed files with error reasons
+curl http://localhost:8000/api/sources?status=error
+
+# Health + recent indexing errors
+curl http://localhost:8000/api/status
+```
 
 ```bash
 curl -X POST http://localhost:8000/api/chat \

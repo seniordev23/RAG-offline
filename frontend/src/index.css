@@ -60,6 +60,47 @@ body { background: var(--bg); color: var(--text); line-height: 1.6; }
 .status-dot.error { background: var(--red); }
 .status-dot.loading { background: var(--yellow); animation: pulse 1s infinite; }
 
+.status-errors-link {
+  background: none; border: none; padding: 0;
+  font: inherit; color: var(--red); cursor: pointer;
+  text-decoration: underline; text-underline-offset: 2px;
+}
+.status-errors-link:hover { color: #fca5a5; }
+.status-errors-link.open { color: var(--yellow); }
+
+.index-errors-panel {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 20px 14px;
+  font-size: 0.78rem;
+  flex-shrink: 0;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.index-errors-header {
+  display: flex; justify-content: space-between; align-items: center;
+  margin-bottom: 8px; color: var(--text); font-weight: 600;
+}
+.index-errors-count { color: var(--text-dim); font-weight: 400; }
+.index-errors-empty { color: var(--text-dim); font-style: italic; }
+.index-errors-list { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.index-errors-row {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--red);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+}
+.index-errors-file { color: var(--text); font-weight: 500; word-break: break-all; }
+.index-errors-meta { color: var(--text-dim); font-size: 0.72rem; margin-top: 2px; }
+.index-errors-message {
+  margin-top: 4px;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 0.72rem;
+  color: var(--yellow);
+  word-break: break-word;
+}
+
 @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:.4; } }
 
 /* ── Chat area ─────────────────────────────────────────────────── */

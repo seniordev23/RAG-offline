@@ -25,7 +25,7 @@ from loguru import logger
 from backend.llm import generate_answer, stream_answer
 from backend.search import SearchResult, collection_info, semantic_search
 from ingestion.config import settings
-from ingestion.file_tracker import get_all_indexed, get_stats
+from ingestion.file_tracker import get_all_indexed, get_errors, get_stats
 from ingestion.indexer import run_incremental_index
 
 
@@ -178,6 +178,7 @@ def status():
         "qdrant": qdrant_info,
         "indexing": {
             **index_stats,
+            "recent_errors": get_errors(limit=20),
             "last_result": _indexing_state.get("last_result"),
         },
         "indexing_running": _indexing_state["running"],
@@ -186,8 +187,11 @@ def status():
 
 @app.get("/api/sources")
 def list_sources():
-    """Return a list of all indexed files."""
-    files = get_all_indexed()
+    """Return a list of tracked files. Optional query: ?status=error|ok"""
+    status_filter = request.args.get("status")
+    if status_filter and status_filter not in ("ok", "error", "skipped"):
+        return jsonify({"error": "status must be one of: ok, error, skipped"}), 400
+    files = get_all_indexed(status=status_filter)
     return jsonify({"total": len(files), "files": files})
 
 

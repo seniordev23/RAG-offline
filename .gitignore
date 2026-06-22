@@ -49,3 +49,4 @@ test.json
 
 # ── Docker (not used in local setup) ─────────────────────────────
 # docker-compose.yml is kept for reference
+docs

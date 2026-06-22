@@ -24,13 +24,14 @@ from ingestion.config import settings
 
 _CREATE_TABLE = """
 CREATE TABLE IF NOT EXISTS indexed_files (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    filepath    TEXT    NOT NULL UNIQUE,   -- relative path from docs root
-    md5_hash    TEXT    NOT NULL,
-    file_size   INTEGER NOT NULL,
-    indexed_at  TEXT    NOT NULL DEFAULT (datetime('now')),
-    chunk_count INTEGER NOT NULL DEFAULT 0,
-    status      TEXT    NOT NULL DEFAULT 'ok'  -- 'ok' | 'error' | 'skipped'
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    filepath      TEXT    NOT NULL UNIQUE,   -- relative path from docs root
+    md5_hash      TEXT    NOT NULL,
+    file_size     INTEGER NOT NULL,
+    indexed_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+    chunk_count   INTEGER NOT NULL DEFAULT 0,
+    status        TEXT    NOT NULL DEFAULT 'ok',  -- 'ok' | 'error' | 'skipped'
+    error_message TEXT                             -- set when status='error'
 );
 """
 
@@ -53,6 +54,9 @@ def _get_conn() -> Generator[sqlite3.Connection, None, None]:
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute(_CREATE_TABLE)
         conn.execute(_CREATE_INDEX)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(indexed_files)")}
+        if "error_message" not in cols:
+            conn.execute("ALTER TABLE indexed_files ADD COLUMN error_message TEXT")
         conn.commit()
         yield conn
     finally:
@@ -96,14 +100,15 @@ def mark_indexed(filepath: str, md5_hash: str, file_size: int, chunk_count: int)
     with _get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO indexed_files (filepath, md5_hash, file_size, chunk_count, status)
-            VALUES (?, ?, ?, ?, 'ok')
+            INSERT INTO indexed_files (filepath, md5_hash, file_size, chunk_count, status, error_message)
+            VALUES (?, ?, ?, ?, 'ok', NULL)
             ON CONFLICT(filepath) DO UPDATE SET
-                md5_hash    = excluded.md5_hash,
-                file_size   = excluded.file_size,
-                chunk_count = excluded.chunk_count,
-                indexed_at  = datetime('now'),
-                status      = 'ok'
+                md5_hash      = excluded.md5_hash,
+                file_size     = excluded.file_size,
+                chunk_count   = excluded.chunk_count,
+                indexed_at    = datetime('now'),
+                status        = 'ok',
+                error_message = NULL
             """,
             (filepath, md5_hash, file_size, chunk_count),
         )
@@ -112,30 +117,49 @@ def mark_indexed(filepath: str, md5_hash: str, file_size: int, chunk_count: int)
 
 
 def mark_error(filepath: str, md5_hash: str, file_size: int, error: str) -> None:
-    """Record that a file failed to index (won't be retried until it changes)."""
+    """Record that a file failed to index."""
     with _get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO indexed_files (filepath, md5_hash, file_size, chunk_count, status)
-            VALUES (?, ?, ?, 0, 'error')
+            INSERT INTO indexed_files (filepath, md5_hash, file_size, chunk_count, status, error_message)
+            VALUES (?, ?, ?, 0, 'error', ?)
             ON CONFLICT(filepath) DO UPDATE SET
-                md5_hash   = excluded.md5_hash,
-                file_size  = excluded.file_size,
-                indexed_at = datetime('now'),
-                status     = 'error'
+                md5_hash      = excluded.md5_hash,
+                file_size     = excluded.file_size,
+                indexed_at    = datetime('now'),
+                status        = 'error',
+                error_message = excluded.error_message
             """,
-            (filepath, md5_hash, file_size),
+            (filepath, md5_hash, file_size, error),
         )
         conn.commit()
     logger.warning(f"Marked error: {filepath} — {error}")
 
 
-def get_all_indexed() -> List[dict]:
-    """Return all tracked records as a list of dicts (for status display)."""
+def get_all_indexed(status: Optional[str] = None) -> List[dict]:
+    """Return tracked records as a list of dicts (for status display)."""
+    with _get_conn() as conn:
+        if status:
+            rows = conn.execute(
+                "SELECT filepath, md5_hash, file_size, indexed_at, chunk_count, status, error_message "
+                "FROM indexed_files WHERE status = ? ORDER BY indexed_at DESC",
+                (status,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT filepath, md5_hash, file_size, indexed_at, chunk_count, status, error_message "
+                "FROM indexed_files ORDER BY indexed_at DESC"
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_errors(limit: int = 20) -> List[dict]:
+    """Return the most recent failed indexing records."""
     with _get_conn() as conn:
         rows = conn.execute(
-            "SELECT filepath, md5_hash, file_size, indexed_at, chunk_count, status "
-            "FROM indexed_files ORDER BY indexed_at DESC"
+            "SELECT filepath, md5_hash, file_size, indexed_at, chunk_count, status, error_message "
+            "FROM indexed_files WHERE status = 'error' ORDER BY indexed_at DESC LIMIT ?",
+            (limit,),
         ).fetchall()
     return [dict(r) for r in rows]
 

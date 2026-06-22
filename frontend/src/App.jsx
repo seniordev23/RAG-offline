@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react'
 import ChatMessage from './components/ChatMessage.jsx'
 import ReindexButton from './components/ReindexButton.jsx'
 import StatusBar from './components/StatusBar.jsx'
+import IndexErrorsPanel from './components/IndexErrorsPanel.jsx'
 
 const HINT_QUESTIONS = [
   'What is Biosafety?',
@@ -23,6 +24,7 @@ export default function App() {
   const [loading, setLoading]             = useState(false)
   const [toast, setToast]                 = useState(null)
   const [statusRefresh, setStatusRefresh] = useState(0)
+  const [errorsOpen, setErrorsOpen]         = useState(false)
 
   const chatEndRef  = useRef(null)
   const textareaRef = useRef(null)
@@ -146,7 +148,12 @@ export default function App() {
       </header>
 
       {/* ── Status bar ───────────────────────────────────────────── */}
-      <StatusBar refreshTrigger={statusRefresh} />
+      <StatusBar
+        refreshTrigger={statusRefresh}
+        errorsOpen={errorsOpen}
+        onToggleErrors={() => setErrorsOpen(o => !o)}
+      />
+      <IndexErrorsPanel open={errorsOpen} refreshTrigger={statusRefresh} />
 
       {/* ── Chat area ────────────────────────────────────────────── */}
       <main className="chat-area">
