@@ -1,0 +1,35 @@
+# ── Core HTTP / API ──────────────────────────────────────────────
+Flask==3.1.1
+Flask-CORS==5.0.1
+httpx==0.28.1
+
+# ── Vector Database ───────────────────────────────────────────────
+qdrant-client==1.18.0
+
+# ── Document Parsing ──────────────────────────────────────────────
+pypdf2==3.0.1
+pdfplumber==0.11.6
+python-docx==1.1.2
+openpyxl==3.1.5
+markdown==3.8
+beautifulsoup4==4.13.4
+lxml==5.4.0
+chardet==5.2.0
+
+# ── Text / Chunking ───────────────────────────────────────────────
+tiktoken==0.9.0
+langchain-text-splitters==0.3.8
+
+# ── Utilities ─────────────────────────────────────────────────────
+tqdm==4.67.1
+pydantic==2.11.5
+pydantic-settings==2.9.1
+python-dotenv==1.1.0
+aiofiles==24.1.0
+watchdog==6.0.0
+
+# ── Database (file tracker) ───────────────────────────────────────
+# SQLite is built into Python — no extra package needed
+
+# ── Logging ───────────────────────────────────────────────────────
+loguru==0.7.3

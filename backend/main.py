@@ -1,0 +1,210 @@
+"""
+Flask backend — REST API for the RAG assistant.
+
+Endpoints:
+  POST /api/chat       → Ask a question, get a grounded answer + sources
+  POST /api/reindex    → Trigger incremental re-indexing of docs folder
+  GET  /api/status     → Health check + indexing stats
+  GET  /api/sources    → List all indexed files
+
+Run with:
+  python -m backend.main
+  — or —
+  flask --app backend.main run --host 0.0.0.0 --port 8000
+"""
+
+from __future__ import annotations
+
+import threading
+from typing import List
+
+from flask import Flask, Response, jsonify, request, stream_with_context
+from flask_cors import CORS
+from loguru import logger
+
+from backend.llm import generate_answer, stream_answer
+from backend.search import SearchResult, collection_info, semantic_search
+from ingestion.config import settings
+from ingestion.file_tracker import get_all_indexed, get_stats
+from ingestion.indexer import run_incremental_index
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# App setup
+# ─────────────────────────────────────────────────────────────────────────────
+
+app = Flask(__name__)
+
+# Allow the React frontend (localhost:5173) to call the API
+CORS(app, origins=["http://localhost:5173", "http://127.0.0.1:5173"])
+
+# Indexing state (shared between endpoint and background thread)
+_indexing_state: dict = {"running": False, "last_result": None}
+_index_lock = threading.Lock()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Background indexing helper
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _run_index_bg(force_all: bool) -> None:
+    """Runs in a background thread — calls the synchronous indexer."""
+    with _index_lock:
+        _indexing_state["running"] = True
+    try:
+        result = run_incremental_index(force_all=force_all)
+        _indexing_state["last_result"] = result
+        logger.success(f"Background indexing finished: {result}")
+    except Exception as e:
+        logger.exception(f"Background indexing error: {e}")
+        _indexing_state["last_result"] = {"error": str(e)}
+    finally:
+        _indexing_state["running"] = False
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Helper: build source info dict from SearchResult
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _source_to_dict(r: SearchResult) -> dict:
+    return {
+        "filename": r.filename,
+        "source": r.source,
+        "chunk_index": r.chunk_index,
+        "total_chunks": r.total_chunks,
+        "score": r.score,
+        "page_number": r.page_number,   # "N" or "N-M" for PDFs; None for other files
+        "snippet": r.text[:200] + ("…" if len(r.text) > 200 else ""),
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Endpoints
+# ─────────────────────────────────────────────────────────────────────────────
+
+@app.post("/api/chat")
+def chat():
+    """
+    Ask a question. The answer is grounded entirely in the indexed documents.
+    Returns the answer text and a list of source document references.
+
+    Body (JSON):
+      question  str   — the user's question (required)
+      top_k     int   — number of chunks to retrieve (optional)
+      stream    bool  — stream tokens instead of waiting for full answer (optional)
+    """
+    data = request.get_json(silent=True) or {}
+
+    question: str = (data.get("question") or "").strip()
+    if not question:
+        return jsonify({"error": "Question cannot be empty."}), 400
+    if len(question) > 2000:
+        return jsonify({"error": "Question exceeds 2000 characters."}), 400
+
+    top_k = data.get("top_k")
+    if top_k is not None:
+        try:
+            top_k = int(top_k)
+            if not (1 <= top_k <= 20):
+                return jsonify({"error": "top_k must be between 1 and 20."}), 400
+        except (TypeError, ValueError):
+            return jsonify({"error": "top_k must be an integer."}), 400
+
+    do_stream: bool = bool(data.get("stream", False))
+
+    # Semantic search (blocking — runs in the request thread)
+    results: List[SearchResult] = semantic_search(question, top_k=top_k)
+
+    if do_stream:
+        # Streaming response — yields raw text tokens for real-time display
+        token_iter, _ = stream_answer(question, results)
+
+        @stream_with_context
+        def _generate():
+            for token in token_iter:
+                yield token
+
+        return Response(_generate(), mimetype="text/plain")
+
+    # Non-streaming (default)
+    answer, used_sources = generate_answer(question, results)
+
+    return jsonify({
+        "answer": answer,
+        "sources": [_source_to_dict(r) for r in used_sources],
+        "chunks_found": len(results),
+    })
+
+
+@app.post("/api/reindex")
+def reindex():
+    """
+    Trigger a document re-index. Runs in a background thread so the API
+    stays responsive. Use GET /api/status to check progress.
+
+    Body (JSON):
+      force_all  bool — re-index ALL files (True) or only new/changed (False)
+    """
+    if _indexing_state["running"]:
+        return jsonify({
+            "status": "already_running",
+            "message": "Indexing is already in progress. Check /api/status for updates.",
+        })
+
+    data = request.get_json(silent=True) or {}
+    force_all: bool = bool(data.get("force_all", False))
+
+    t = threading.Thread(target=_run_index_bg, args=(force_all,), daemon=True)
+    t.start()
+
+    mode = "full re-index" if force_all else "incremental index"
+    logger.info(f"Re-index triggered ({mode}).")
+
+    return jsonify({
+        "status": "started",
+        "message": f"Started {mode}. Use GET /api/status to monitor progress.",
+    })
+
+
+@app.get("/api/status")
+def status():
+    """Health check and indexing statistics."""
+    qdrant_info = collection_info()
+    index_stats = get_stats()
+
+    return jsonify({
+        "api": "ok",
+        "ollama_url": settings.ollama_base_url,
+        "qdrant": qdrant_info,
+        "indexing": {
+            **index_stats,
+            "last_result": _indexing_state.get("last_result"),
+        },
+        "indexing_running": _indexing_state["running"],
+    })
+
+
+@app.get("/api/sources")
+def list_sources():
+    """Return a list of all indexed files."""
+    files = get_all_indexed()
+    return jsonify({"total": len(files), "files": files})
+
+
+@app.get("/")
+def root():
+    return jsonify({
+        "message": "Biosafety & Company RAG Assistant API",
+        "chat": "POST /api/chat",
+        "reindex": "POST /api/reindex",
+        "status": "GET /api/status",
+        "sources": "GET /api/sources",
+    })
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Entry point
+# ─────────────────────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=8000, debug=False)

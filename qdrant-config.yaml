@@ -1,0 +1,21 @@
+# ─────────────────────────────────────────────────────────────────
+# Qdrant Native Binary Configuration
+# Used when running Qdrant WITHOUT Docker.
+#
+# Usage:
+#   qdrant.exe --config-path qdrant-config.yaml
+# ─────────────────────────────────────────────────────────────────
+
+storage:
+  # Storage outside the project folder — avoids VS Code file-watcher locks
+  storage_path: C:/qdrant_storage
+
+service:
+  # HTTP REST API — same port as Docker setup (no .env changes needed)
+  http_port: 6333
+  # gRPC API
+  grpc_port: 6334
+  # Allow connections from localhost only (safe for local/offline use)
+  host: 0.0.0.0
+
+log_level: INFO
