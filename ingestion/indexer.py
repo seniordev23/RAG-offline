@@ -35,6 +35,13 @@ from ingestion.file_tracker import (
     mark_indexed,
 )
 from ingestion.parser import parse_file
+from ingestion.index_control import (
+    clear_cancel,
+    get_progress,
+    is_cancelled,
+    reset_progress,
+    set_progress,
+)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -212,11 +219,25 @@ def run_incremental_index(
         logger.success("Nothing to index — all files are up to date.")
         return {**get_stats(), "indexed_now": 0, "errors_now": 0}
 
+    clear_cancel()
+    reset_progress()
+    set_progress(total=len(files_to_index), processed=0)
+
     indexed_now = 0
     errors_now = 0
+    cancelled = False
 
     with tqdm(total=len(files_to_index), unit="file", desc="Indexing") as pbar:
-        for file_path in files_to_index:
+        for i, file_path in enumerate(files_to_index):
+            if is_cancelled():
+                cancelled = True
+                logger.warning(
+                    f"Indexing cancelled after {indexed_now + errors_now} of "
+                    f"{len(files_to_index)} files."
+                )
+                break
+
+            set_progress(total=len(files_to_index), processed=i, current_file=file_path.name)
             pbar.set_postfix(file=file_path.name[:40])
             try:
                 result = _ingest_file(file_path, docs_root, client)
@@ -233,12 +254,25 @@ def run_incremental_index(
                 errors_now += 1
             pbar.update(1)
 
+    set_progress(total=len(files_to_index), processed=len(files_to_index), current_file=None)
+
     stats = get_stats()
-    logger.success(
-        f"Indexing complete — {indexed_now} files indexed, "
-        f"{errors_now} errors, {stats.get('total_chunks', 0)} total chunks in DB."
-    )
-    return {**stats, "indexed_now": indexed_now, "errors_now": errors_now}
+    if cancelled:
+        logger.warning(
+            f"Indexing stopped — {indexed_now} files indexed, "
+            f"{errors_now} errors before cancel."
+        )
+    else:
+        logger.success(
+            f"Indexing complete — {indexed_now} files indexed, "
+            f"{errors_now} errors, {stats.get('total_chunks', 0)} total chunks in DB."
+        )
+    return {
+        **stats,
+        "indexed_now": indexed_now,
+        "errors_now": errors_now,
+        "cancelled": cancelled,
+    }
 
 
 # ─────────────────────────────────────────────────────────────────────────────

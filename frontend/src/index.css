@@ -481,6 +481,11 @@ body { background: var(--bg); color: var(--text); line-height: 1.6; }
 .send-btn:hover:not(:disabled) { background: #8aaafb; }
 .send-btn:disabled { background: var(--accent-dim); cursor: not-allowed; opacity: 0.6; }
 
+.send-btn.stop-ask-btn {
+  background: var(--red);
+}
+.send-btn.stop-ask-btn:hover { background: #fca5a5; }
+
 /* ── Re-index button ───────────────────────────────────────────── */
 .reindex-btn {
   display: flex; align-items: center; gap: 6px;
@@ -492,6 +497,23 @@ body { background: var(--bg); color: var(--text); line-height: 1.6; }
 .reindex-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .reindex-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .reindex-btn.running { border-color: var(--yellow); color: var(--yellow); }
+.reindex-btn.stop-btn { border-color: var(--red); color: var(--red); }
+.reindex-btn.stop-btn:hover:not(:disabled) { border-color: #fca5a5; color: #fca5a5; }
+
+.sidebar-indexing-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.sidebar-indexing-progress {
+  font-size: 0.72rem; color: var(--text-dim); margin-top: 4px;
+}
+.sidebar-indexing-file { opacity: 0.85; }
+.sidebar-stop-btn {
+  padding: 2px 8px; border-radius: 6px;
+  border: 1px solid var(--red); background: transparent;
+  color: var(--red); font-size: 0.72rem; cursor: pointer;
+}
+.sidebar-stop-btn:hover:not(:disabled) { background: rgba(248, 113, 113, 0.1); }
+.sidebar-stop-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .spin { animation: spin 1s linear infinite; display: inline-block; }
 @keyframes spin { to { transform: rotate(360deg); } }

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react'
+import React, { useEffect, useState, useCallback, useRef } from 'react'
 import IndexErrorsPanel from './IndexErrorsPanel.jsx'
 import DocumentViewer from './DocumentViewer.jsx'
 
@@ -9,10 +9,13 @@ export default function RightSidebar({
   refreshTrigger,
   selectedSource,
   onClearDocument,
+  onStatusRefresh,
 }) {
   const [status, setStatus] = useState(null)
   const [error, setError] = useState(false)
   const [errorsOpen, setErrorsOpen] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const wasRunningRef = useRef(false)
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -28,15 +31,37 @@ export default function RightSidebar({
 
   useEffect(() => {
     fetchStatus()
-    const interval = setInterval(fetchStatus, 15000)
+    const ms = status?.indexing_running ? 2000 : 15000
+    const interval = setInterval(fetchStatus, ms)
     return () => clearInterval(interval)
-  }, [fetchStatus])
+  }, [fetchStatus, status?.indexing_running])
 
   useEffect(() => {
     if (refreshTrigger) fetchStatus()
   }, [refreshTrigger, fetchStatus])
 
+  useEffect(() => {
+    const running = status?.indexing_running
+    if (wasRunningRef.current && !running) {
+      onStatusRefresh?.()
+    }
+    wasRunningRef.current = !!running
+  }, [status?.indexing_running, onStatusRefresh])
+
   const errorFiles = status?.indexing?.error_files ?? 0
+  const indexingRunning = status?.indexing_running
+  const cancelRequested = status?.indexing_cancel_requested
+  const progress = status?.indexing?.progress
+
+  async function stopIndexing() {
+    setStopping(true)
+    try {
+      await fetch('/api/reindex/stop', { method: 'POST' })
+      fetchStatus()
+    } finally {
+      setStopping(false)
+    }
+  }
 
   return (
     <aside className="right-sidebar">
@@ -85,9 +110,28 @@ export default function RightSidebar({
               </span>
             </div>
 
-            {status.indexing_running && (
+            {indexingRunning && (
               <div className="sidebar-indexing-active">
-                <span className="spin">⟳</span> Indexing in progress…
+                <div className="sidebar-indexing-row">
+                  <span><span className="spin">⟳</span> {cancelRequested ? 'Stopping…' : 'Indexing in progress…'}</span>
+                  <button
+                    type="button"
+                    className="sidebar-stop-btn"
+                    onClick={stopIndexing}
+                    disabled={stopping || cancelRequested}
+                    title="Stop after the current file"
+                  >
+                    ⏹ Stop
+                  </button>
+                </div>
+                {progress?.total > 0 && (
+                  <div className="sidebar-indexing-progress">
+                    {progress.processed} / {progress.total} files
+                    {progress.current_file && (
+                      <span className="sidebar-indexing-file"> · {progress.current_file}</span>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

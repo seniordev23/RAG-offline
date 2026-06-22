@@ -59,6 +59,7 @@ export default function App() {
 
   const chatEndRef  = useRef(null)
   const textareaRef = useRef(null)
+  const chatAbortRef = useRef(null)
 
   const persistCurrentSession = useCallback((msgs) => {
     if (!activeSessionId) return
@@ -154,9 +155,17 @@ export default function App() {
     }
   }, [loading, sessions, activeSessionId, handleClearDocument])
 
+  const stopAsking = useCallback(() => {
+    chatAbortRef.current?.abort()
+  }, [])
+
   async function sendMessage(question) {
     const q = (question || input).trim()
     if (!q || loading) return
+
+    chatAbortRef.current?.abort()
+    const abortController = new AbortController()
+    chatAbortRef.current = abortController
 
     setInput('')
     setMessages(prev => [
@@ -171,11 +180,12 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question: q, stream: false }),
+        signal: abortController.signal,
       })
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
-        throw new Error(err.detail || `HTTP ${res.status}`)
+        throw new Error(err.detail || err.error || `HTTP ${res.status}`)
       }
 
       const data = await res.json()
@@ -192,17 +202,36 @@ export default function App() {
         return updated
       })
     } catch (err) {
-      setMessages(prev => {
-        const updated = [...prev]
-        updated[updated.length - 1] = {
-          ...updated[updated.length - 1],
-          content: `❌ Error: ${err.message}`,
-          sources: [],
-          loading: false,
-        }
-        return updated
-      })
+      if (err.name === 'AbortError') {
+        setMessages(prev => {
+          const updated = [...prev]
+          const last = updated[updated.length - 1]
+          if (!last || last.role !== 'assistant') return prev
+          updated[updated.length - 1] = {
+            ...last,
+            content: '⏹ Response stopped.',
+            sources: [],
+            loading: false,
+            stopped: true,
+          }
+          return updated
+        })
+      } else {
+        setMessages(prev => {
+          const updated = [...prev]
+          updated[updated.length - 1] = {
+            ...updated[updated.length - 1],
+            content: `❌ Error: ${err.message}`,
+            sources: [],
+            loading: false,
+          }
+          return updated
+        })
+      }
     } finally {
+      if (chatAbortRef.current === abortController) {
+        chatAbortRef.current = null
+      }
       setLoading(false)
     }
   }
@@ -289,17 +318,31 @@ export default function App() {
               value={input}
               onChange={e => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Ask a question about your documents… (Enter to send, Shift+Enter for new line)"
+              placeholder={
+                loading
+                  ? 'Generating answer… click Stop to cancel'
+                  : 'Ask a question about your documents… (Enter to send, Shift+Enter for new line)'
+              }
               disabled={loading}
             />
-            <button
-              className="send-btn"
-              onClick={() => sendMessage()}
-              disabled={loading || !input.trim()}
-              title="Send (Enter)"
-            >
-              {loading ? <span className="spin">⟳</span> : '➤'}
-            </button>
+            {loading ? (
+              <button
+                className="send-btn stop-ask-btn"
+                onClick={stopAsking}
+                title="Stop generating answer"
+              >
+                ⏹
+              </button>
+            ) : (
+              <button
+                className="send-btn"
+                onClick={() => sendMessage()}
+                disabled={!input.trim()}
+                title="Send (Enter)"
+              >
+                ➤
+              </button>
+            )}
           </div>
         </div>
 
@@ -307,6 +350,7 @@ export default function App() {
           refreshTrigger={statusRefresh}
           selectedSource={selectedSource}
           onClearDocument={handleClearDocument}
+          onStatusRefresh={handleStatusRefresh}
         />
       </div>
 

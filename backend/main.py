@@ -29,6 +29,7 @@ from backend.search import SearchResult, collection_info, semantic_search
 from ingestion.config import settings
 from ingestion.file_tracker import get_all_indexed, get_errors, get_stats
 from ingestion.indexer import run_incremental_index
+from ingestion.index_control import get_progress, request_cancel, clear_cancel
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -41,7 +42,7 @@ app = Flask(__name__)
 CORS(app, origins=["http://localhost:5173", "http://127.0.0.1:5173"])
 
 # Indexing state (shared between endpoint and background thread)
-_indexing_state: dict = {"running": False, "last_result": None}
+_indexing_state: dict = {"running": False, "last_result": None, "cancel_requested": False}
 _index_lock = threading.Lock()
 
 
@@ -53,15 +54,22 @@ def _run_index_bg(force_all: bool) -> None:
     """Runs in a background thread — calls the synchronous indexer."""
     with _index_lock:
         _indexing_state["running"] = True
+        _indexing_state["cancel_requested"] = False
+    clear_cancel()
     try:
         result = run_incremental_index(force_all=force_all)
         _indexing_state["last_result"] = result
-        logger.success(f"Background indexing finished: {result}")
+        if result.get("cancelled"):
+            logger.warning(f"Background indexing cancelled: {result}")
+        else:
+            logger.success(f"Background indexing finished: {result}")
     except Exception as e:
         logger.exception(f"Background indexing error: {e}")
         _indexing_state["last_result"] = {"error": str(e)}
     finally:
-        _indexing_state["running"] = False
+        with _index_lock:
+            _indexing_state["running"] = False
+            _indexing_state["cancel_requested"] = False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -185,6 +193,31 @@ def reindex():
     })
 
 
+@app.post("/api/reindex/stop")
+def stop_reindex():
+    """Request cancellation of the current indexing job (stops after current file)."""
+    if not _indexing_state["running"]:
+        return jsonify({
+            "status": "not_running",
+            "message": "No indexing job is currently running.",
+        })
+
+    if _indexing_state.get("cancel_requested"):
+        return jsonify({
+            "status": "already_requested",
+            "message": "Stop already requested. Indexing will halt after the current file.",
+        })
+
+    request_cancel()
+    _indexing_state["cancel_requested"] = True
+    logger.info("Indexing stop requested.")
+
+    return jsonify({
+        "status": "stopping",
+        "message": "Stop requested. Indexing will halt after the current file finishes.",
+    })
+
+
 @app.get("/api/status")
 def status():
     """Health check and indexing statistics."""
@@ -199,8 +232,10 @@ def status():
             **index_stats,
             "recent_errors": get_errors(limit=20),
             "last_result": _indexing_state.get("last_result"),
+            "progress": get_progress() if _indexing_state["running"] else None,
         },
         "indexing_running": _indexing_state["running"],
+        "indexing_cancel_requested": _indexing_state.get("cancel_requested", False),
     })
 
 
@@ -236,6 +271,7 @@ def root():
         "message": "Biosafety & Company RAG Assistant API",
         "chat": "POST /api/chat",
         "reindex": "POST /api/reindex",
+        "reindex_stop": "POST /api/reindex/stop",
         "status": "GET /api/status",
         "sources": "GET /api/sources",
         "documents": "GET /api/documents/<path>",
