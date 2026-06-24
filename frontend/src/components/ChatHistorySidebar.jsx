@@ -15,6 +15,10 @@ export default function ChatHistorySidebar({
   const visibleSessions = sessions.filter(
     s => s.messages.length > 0 || s.id === activeSessionId,
   )
+  // Parent already sorts by createdAt; keep stable order here too.
+  const sortedSessions = [...visibleSessions].sort(
+    (a, b) => new Date(b.createdAt) - new Date(a.createdAt),
+  )
 
   return (
     <aside className="left-sidebar">
@@ -32,10 +36,10 @@ export default function ChatHistorySidebar({
       </div>
 
       <div className="history-list">
-        {visibleSessions.length === 0 ? (
+        {sortedSessions.length === 0 ? (
           <p className="history-empty">No conversations yet. Ask a question to begin.</p>
         ) : (
-          visibleSessions.map(session => (
+          sortedSessions.map(session => (
             <div
               key={session.id}
               className={`history-item${session.id === activeSessionId ? ' active' : ''}`}
@@ -49,7 +53,7 @@ export default function ChatHistorySidebar({
               >
                 <span className="history-item-title">{session.title}</span>
                 <span className="history-item-date">
-                  {formatSessionDate(session.updatedAt)}
+                  {formatSessionDate(session.createdAt ?? session.updatedAt)}
                 </span>
               </button>
               <button

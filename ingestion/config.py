@@ -27,6 +27,11 @@ class Settings(BaseSettings):
         default=Path("ingestion/tracker.db"), description="SQLite file-tracker DB"
     )
 
+    # Where SQLite stores chat history (syncs across browsers)
+    chat_db: Path = Field(
+        default=Path("ingestion/chat_history.db"), description="SQLite chat history DB"
+    )
+
     # ── Qdrant ────────────────────────────────────────────────────────────
     qdrant_host: str = Field(default="localhost")
     qdrant_port: int = Field(default=6333)

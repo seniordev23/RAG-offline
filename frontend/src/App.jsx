@@ -10,6 +10,13 @@ import {
   deriveTitle,
   upsertSession,
   removeSession,
+  cloneMessages,
+  messagesEqual,
+  fetchSessionsFromApi,
+  saveSessionToApi,
+  deleteSessionFromApi,
+  migrateLocalSessionsToApi,
+  sortSessions,
 } from './utils/chatHistory.js'
 
 const HINT_QUESTIONS = [
@@ -26,56 +33,119 @@ function Toast({ message, type, onHide }) {
   return <div className={`toast ${type}`}>{message}</div>
 }
 
-function initState() {
-  const sessions = loadSessions()
-  if (sessions.length === 0) {
-    const session = createEmptySession()
-    return {
-      sessions: [session],
-      activeSessionId: session.id,
-      messages: [],
-    }
-  }
-  const active = sessions[0]
+function flushSession(sessions, sessionId, msgs) {
+  const existing = sessions.find(s => s.id === sessionId)
+  if (!existing) return sessions
+  const now = new Date().toISOString()
+  const changed = !messagesEqual(existing.messages, msgs)
+  return upsertSession(sessions, {
+    ...existing,
+    id: sessionId,
+    title: deriveTitle(msgs),
+    createdAt: existing.createdAt ?? now,
+    updatedAt: changed ? now : existing.updatedAt,
+    messages: cloneMessages(msgs),
+  })
+}
+
+function buildSessionRecord(existing, sessionId, msgs) {
+  const now = new Date().toISOString()
+  const changed = !existing || !messagesEqual(existing.messages, msgs)
   return {
-    sessions,
-    activeSessionId: active.id,
-    messages: active.messages ?? [],
+    ...(existing || createEmptySession()),
+    id: sessionId,
+    title: deriveTitle(msgs),
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: changed ? now : (existing?.updatedAt ?? now),
+    messages: cloneMessages(msgs),
   }
 }
 
 export default function App() {
-  const initial = useRef(initState()).current
-
-  const [sessions, setSessions]               = useState(initial.sessions)
-  const [activeSessionId, setActiveSessionId] = useState(initial.activeSessionId)
-  const [messages, setMessages]               = useState(initial.messages)
-  const [input, setInput]                     = useState('')
-  const [loading, setLoading]                 = useState(false)
-  const [toast, setToast]                     = useState(null)
-  const [statusRefresh, setStatusRefresh]     = useState(0)
-  const [selectedSource, setSelectedSource]   = useState(null)
+  const [historyReady, setHistoryReady] = useState(false)
+  const [sessions, setSessions] = useState([])
+  const [activeSessionId, setActiveSessionId] = useState(null)
+  const [messages, setMessages] = useState([])
+  const [input, setInput] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [toast, setToast] = useState(null)
+  const [statusRefresh, setStatusRefresh] = useState(0)
+  const [selectedSource, setSelectedSource] = useState(null)
   const [selectedSourceKey, setSelectedSourceKey] = useState(null)
 
-  const chatEndRef  = useRef(null)
+  const chatEndRef = useRef(null)
   const textareaRef = useRef(null)
   const chatAbortRef = useRef(null)
+  const skipNextPersistRef = useRef(false)
+  const saveTimerRef = useRef(null)
+
+  const scheduleServerSave = useCallback((session) => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = setTimeout(() => {
+      saveSessionToApi(session).catch(() => {})
+    }, 400)
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+
+    async function initHistory() {
+      try {
+        let loaded = await fetchSessionsFromApi()
+        if (loaded.length === 0) {
+          const local = loadSessions()
+          if (local.length > 0) {
+            await migrateLocalSessionsToApi(local)
+            loaded = sortSessions(local)
+          }
+        }
+        if (cancelled) return
+
+        if (loaded.length === 0) {
+          const session = createEmptySession()
+          setSessions([session])
+          setActiveSessionId(session.id)
+          setMessages([])
+          scheduleServerSave(session)
+        } else {
+          setSessions(loaded)
+          setActiveSessionId(loaded[0].id)
+          setMessages(cloneMessages(loaded[0].messages))
+        }
+      } catch {
+        if (cancelled) return
+        const local = loadSessions()
+        if (local.length === 0) {
+          const session = createEmptySession()
+          setSessions([session])
+          setActiveSessionId(session.id)
+          setMessages([])
+        } else {
+          setSessions(local)
+          setActiveSessionId(local[0].id)
+          setMessages(cloneMessages(local[0].messages))
+        }
+      } finally {
+        if (!cancelled) setHistoryReady(true)
+      }
+    }
+
+    initHistory()
+    return () => {
+      cancelled = true
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+    }
+  }, [scheduleServerSave])
 
   const persistCurrentSession = useCallback((msgs) => {
     if (!activeSessionId) return
     setSessions(prev => {
-      const now = new Date().toISOString()
       const existing = prev.find(s => s.id === activeSessionId)
-      const session = {
-        ...(existing || createEmptySession()),
-        id: activeSessionId,
-        title: deriveTitle(msgs),
-        updatedAt: now,
-        messages: msgs,
-      }
+      const session = buildSessionRecord(existing, activeSessionId, msgs)
+      scheduleServerSave(session)
       return upsertSession(prev, session)
     })
-  }, [activeSessionId])
+  }, [activeSessionId, scheduleServerSave])
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -89,9 +159,12 @@ export default function App() {
   }, [input])
 
   useEffect(() => {
-    if (loading) return
+    if (!historyReady || loading || skipNextPersistRef.current) {
+      skipNextPersistRef.current = false
+      return
+    }
     persistCurrentSession(messages)
-  }, [messages, loading, persistCurrentSession])
+  }, [messages, loading, historyReady, persistCurrentSession])
 
   const showToast = useCallback((msg, type = 'success') => {
     setToast({ message: msg, type })
@@ -113,47 +186,74 @@ export default function App() {
 
   const handleSelectSession = useCallback((sessionId) => {
     if (loading || sessionId === activeSessionId) return
-    const session = sessions.find(s => s.id === sessionId)
-    if (!session) return
+
+    const nextSessions = flushSession(sessions, activeSessionId, messages)
+    const target = nextSessions.find(s => s.id === sessionId)
+    if (!target) return
+
+    const active = nextSessions.find(s => s.id === activeSessionId)
+    if (active && !messagesEqual(active.messages, messages)) {
+      scheduleServerSave(active)
+    }
+
+    skipNextPersistRef.current = true
+    setSessions(nextSessions)
     setActiveSessionId(sessionId)
-    setMessages(session.messages ?? [])
+    setMessages(cloneMessages(target.messages))
     handleClearDocument()
-  }, [loading, activeSessionId, sessions, handleClearDocument])
+  }, [loading, activeSessionId, sessions, messages, handleClearDocument, scheduleServerSave])
 
   const handleNewChat = useCallback(() => {
     if (loading) return
-    const empty = sessions.find(s => s.messages.length === 0)
+
+    const nextSessions = flushSession(sessions, activeSessionId, messages)
+    const active = nextSessions.find(s => s.id === activeSessionId)
+    if (active && !messagesEqual(active.messages, messages)) {
+      scheduleServerSave(active)
+    }
+
+    const empty = nextSessions.find(s => s.messages.length === 0)
+
+    skipNextPersistRef.current = true
     if (empty) {
+      setSessions(nextSessions)
       setActiveSessionId(empty.id)
       setMessages([])
     } else {
       const session = createEmptySession()
-      setSessions(prev => upsertSession(prev, session))
+      const updated = upsertSession(nextSessions, session)
+      setSessions(updated)
       setActiveSessionId(session.id)
       setMessages([])
+      scheduleServerSave(session)
     }
     handleClearDocument()
-  }, [loading, sessions, handleClearDocument])
+  }, [loading, sessions, activeSessionId, messages, handleClearDocument, scheduleServerSave])
 
   const handleDeleteSession = useCallback((sessionId) => {
     if (loading) return
     const next = removeSession(sessions, sessionId)
+    deleteSessionFromApi(sessionId).catch(() => {})
+
     if (sessionId === activeSessionId) {
       if (next.length === 0) {
         const session = createEmptySession()
+        skipNextPersistRef.current = true
         setSessions([session])
         setActiveSessionId(session.id)
         setMessages([])
+        scheduleServerSave(session)
       } else {
+        skipNextPersistRef.current = true
         setSessions(next)
         setActiveSessionId(next[0].id)
-        setMessages(next[0].messages ?? [])
+        setMessages(cloneMessages(next[0].messages))
       }
       handleClearDocument()
     } else {
       setSessions(next)
     }
-  }, [loading, sessions, activeSessionId, handleClearDocument])
+  }, [loading, sessions, activeSessionId, handleClearDocument, scheduleServerSave])
 
   const stopAsking = useCallback(() => {
     chatAbortRef.current?.abort()
@@ -241,6 +341,22 @@ export default function App() {
       e.preventDefault()
       sendMessage()
     }
+  }
+
+  if (!historyReady) {
+    return (
+      <div className="app">
+        <header className="header">
+          <div className="header-title">
+            <span className="icon">🧠</span>
+            <div>Biosafety &amp; Company Knowledge Assistant</div>
+          </div>
+        </header>
+        <div className="main-layout" style={{ alignItems: 'center', justifyContent: 'center' }}>
+          <p style={{ color: 'var(--text-muted)' }}>Loading chat history…</p>
+        </div>
+      </div>
+    )
   }
 
   return (

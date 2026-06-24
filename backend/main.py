@@ -23,6 +23,7 @@ from typing import List
 from flask import Flask, Response, jsonify, request, send_file, stream_with_context
 from flask_cors import CORS
 
+from backend.chat_store import delete_session, list_sessions, upsert_session
 from backend.llm import generate_answer, stream_answer
 from backend.search import SearchResult, collection_info, semantic_search
 from ingestion.config import settings
@@ -292,6 +293,44 @@ def get_document(filepath: str):
     )
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Chat history (SQLite — syncs across browsers)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@app.get("/api/chat/sessions")
+def chat_list_sessions():
+    """Return all saved chat sessions, newest first by created_at."""
+    sessions = list_sessions()
+    return jsonify({"total": len(sessions), "sessions": sessions})
+
+
+@app.put("/api/chat/sessions/<session_id>")
+def chat_upsert_session(session_id: str):
+    """Create or update a chat session."""
+    data = request.get_json(silent=True) or {}
+    if data.get("id") and data["id"] != session_id:
+        return jsonify({"error": "Session id in body must match URL."}), 400
+
+    data["id"] = session_id
+    try:
+        saved = upsert_session(data)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+    api_log.debug("Saved chat session {}", session_id)
+    return jsonify(saved)
+
+
+@app.delete("/api/chat/sessions/<session_id>")
+def chat_delete_session(session_id: str):
+    """Delete a chat session."""
+    deleted = delete_session(session_id)
+    if not deleted:
+        return jsonify({"error": "Session not found."}), 404
+    api_log.debug("Deleted chat session {}", session_id)
+    return jsonify({"status": "deleted", "id": session_id})
+
+
 @app.get("/")
 def root():
     return jsonify({
@@ -302,6 +341,9 @@ def root():
         "status": "GET /api/status",
         "sources": "GET /api/sources",
         "documents": "GET /api/documents/<path>",
+        "chat_sessions": "GET /api/chat/sessions",
+        "chat_session": "PUT /api/chat/sessions/<id>",
+        "chat_delete": "DELETE /api/chat/sessions/<id>",
     })
 
 
