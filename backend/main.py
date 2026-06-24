@@ -22,7 +22,6 @@ from typing import List
 
 from flask import Flask, Response, jsonify, request, send_file, stream_with_context
 from flask_cors import CORS
-from loguru import logger
 
 from backend.llm import generate_answer, stream_answer
 from backend.search import SearchResult, collection_info, semantic_search
@@ -30,6 +29,17 @@ from ingestion.config import settings
 from ingestion.file_tracker import get_all_indexed, get_errors, get_stats
 from ingestion.indexer import run_incremental_index
 from ingestion.index_control import get_progress, request_cancel, clear_cancel
+from ingestion.logging_setup import get_logger, setup_logging
+from ingestion.ollama_client import check_ollama_health
+
+setup_logging()
+api_log = get_logger("api")
+
+_ok, _health_msg = check_ollama_health()
+if _ok:
+    api_log.info(_health_msg)
+else:
+    api_log.warning(_health_msg)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -60,11 +70,11 @@ def _run_index_bg(force_all: bool) -> None:
         result = run_incremental_index(force_all=force_all)
         _indexing_state["last_result"] = result
         if result.get("cancelled"):
-            logger.warning(f"Background indexing cancelled: {result}")
+            api_log.warning("Background indexing cancelled: {}", result)
         else:
-            logger.success(f"Background indexing finished: {result}")
+            api_log.success("Background indexing finished: {}", result)
     except Exception as e:
-        logger.exception(f"Background indexing error: {e}")
+        api_log.exception("Background indexing error: {}", e)
         _indexing_state["last_result"] = {"error": str(e)}
     finally:
         with _index_lock:
@@ -139,8 +149,20 @@ def chat():
 
     do_stream: bool = bool(data.get("stream", False))
 
+    api_log.info(
+        "POST /api/chat | q_len={} | top_k={} | stream={}",
+        len(question),
+        top_k,
+        do_stream,
+    )
+
     # Semantic search (blocking — runs in the request thread)
     results: List[SearchResult] = semantic_search(question, top_k=top_k)
+    api_log.debug(
+        "Search returned {} chunks (top score: {})",
+        len(results),
+        results[0].score if results else "N/A",
+    )
 
     if do_stream:
         # Streaming response — yields raw text tokens for real-time display
@@ -155,6 +177,11 @@ def chat():
 
     # Non-streaming (default)
     answer, used_sources = generate_answer(question, results)
+    api_log.info(
+        "Chat complete | answer_len={} | sources={}",
+        len(answer),
+        len(used_sources),
+    )
 
     return jsonify({
         "answer": answer,
@@ -185,7 +212,7 @@ def reindex():
     t.start()
 
     mode = "full re-index" if force_all else "incremental index"
-    logger.info(f"Re-index triggered ({mode}).")
+    api_log.info("POST /api/reindex | mode={}", mode)
 
     return jsonify({
         "status": "started",
@@ -210,7 +237,7 @@ def stop_reindex():
 
     request_cancel()
     _indexing_state["cancel_requested"] = True
-    logger.info("Indexing stop requested.")
+    api_log.info("POST /api/reindex/stop | stop requested")
 
     return jsonify({
         "status": "stopping",
@@ -283,4 +310,5 @@ def root():
 # ─────────────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
+    api_log.info("Starting Flask API on 0.0.0.0:8000")
     app.run(host="0.0.0.0", port=8000, debug=False)

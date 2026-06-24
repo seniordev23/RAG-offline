@@ -207,6 +207,33 @@ python -m ingestion.indexer --docs-dir "D:/YourDocs" --force-all
 
 The indexer saves progress to SQLite. If interrupted, restart and it will **skip already-indexed files**.
 
+### 📋 Monitoring progress via logs
+
+All pipeline activity is written to rotating log files under `logs/`:
+
+| File | Contents |
+|---|---|
+| `logs/indexing.log` | Per-file indexing: parse → chunk → embed → upsert timings, errors |
+| `logs/api.log` | Chat requests, re-index triggers, stop requests |
+| `logs/rag.log` | Everything (full audit trail) |
+| `logs/errors.log` | Errors only |
+
+**Tail indexing progress while a run is active:**
+
+```cmd
+powershell -Command "Get-Content logs\indexing.log -Wait -Tail 30"
+```
+
+Example indexing log lines:
+
+```
+2026-06-22 14:30:45.123 | INFO     | indexing   | indexer:_ingest_file:120 | [3/338] START biosafety/paper.pdf (842.3 KB)
+2026-06-22 14:31:03.456 | SUCCESS  | indexing   | indexer:_ingest_file:220 | [3/338] OK biosafety/paper.pdf | 42 chunks, 185420 chars | parse=0.12s chunk=0.05s embed=18.20s upsert=0.30s total=18.67s
+2026-06-22 14:31:04.100 | ERROR    | indexing   | indexer:_ingest_file:135 | [4/338] FAILED biosafety/bad.pdf | stage=parse | 0.08s | parse_failed: no extractable text
+```
+
+Set `LOG_LEVEL=DEBUG` in `.env` for batch-level embedding details. Logs rotate at 10 MB and are kept for 30 days by default.
+
 ---
 
 ## 💬 Using the Assistant <a name="using"></a>
@@ -249,12 +276,17 @@ Edit `.env` to change any setting:
 |---|---|---|
 | `DOCS_DIR` | `docs` | Your documents root folder |
 | `EMBED_MODEL` | `nomic-embed-text` | Ollama embedding model |
+| `EMBED_BATCH_SIZE` | `8` | Chunks per embed request (lower = safer on 8GB VRAM) |
 | `LLM_MODEL` | `qwen3.5:4b` | Ollama answer model |
 | `CHUNK_SIZE` | `512` | Tokens per chunk |
 | `CHUNK_OVERLAP` | `64` | Overlapping tokens between chunks |
 | `TOP_K` | `6` | Number of chunks to retrieve per query |
 | `SCORE_THRESHOLD` | `0.30` | Min similarity score (0–1) |
 | `LLM_TEMPERATURE` | `0.1` | LLM creativity (0=strict, 1=creative) |
+| `LOG_DIR` | `logs` | Directory for log files |
+| `LOG_LEVEL` | `INFO` | Log verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+| `LOG_ROTATION` | `10 MB` | Rotate log files at this size |
+| `LOG_RETENTION` | `30 days` | How long to keep rotated logs |
 
 ### Alternative models
 
@@ -335,8 +367,41 @@ curl http://localhost:6333/collections
 - Install `tesseract` and `pytesseract` for OCR support (not included by default).
 
 ### Out of VRAM during embedding
-- Reduce `EMBED_BATCH_SIZE` in `.env` to `8` or `16`
+- Default `EMBED_BATCH_SIZE=8` is tuned for RTX 3070 8GB
+- If you still hit OOM, reduce to `4` in `.env`
 - Or close other GPU-using apps
+- Avoid chatting while a large initial index is running (both models compete for VRAM)
+
+### Many `llama-server.exe` processes in `nvidia-smi`
+This is **not normal** — a healthy Ollama setup shows 1–2 workers, not dozens.
+
+**Cause:** Ollama worker leak under GPU memory pressure. Failed or hung embed requests can spawn new `llama-server.exe` processes without cleaning up old ones. Your indexing code runs sequentially; the leak is on the Ollama side.
+
+**Symptom in logs:** `[WinError 10054] An existing connection was forcibly closed by the remote host` in `logs/errors.log` — Ollama is resetting connections under VRAM stress.
+
+**Fix:**
+```cmd
+# 1. Stop indexing (UI Stop button or):
+curl -X POST http://localhost:8000/api/reindex/stop
+
+# 2. Kill all Ollama workers
+taskkill /F /IM llama-server.exe /IM ollama.exe
+
+# 3. Restart once
+ollama serve
+
+# 4. Verify (should respond in <1s)
+curl http://localhost:11434/api/tags
+```
+
+**Prevent recurrence:**
+- Keep `EMBED_BATCH_SIZE=8` in `.env` — **restart the Flask backend** after changing `.env` (settings load at startup; verify `batch_size=8` in `logs/indexing.log`)
+- Set Windows **System Environment Variables** before `ollama serve`:
+  - `OLLAMA_NUM_PARALLEL=1`
+  - `OLLAMA_MAX_LOADED_MODELS=1`
+- The app unloads the chat LLM before indexing and serializes all Ollama requests
+- **Circuit breaker:** indexing stops automatically after 3 consecutive embed failures (check `stopped_reason: ollama_unhealthy` in `/api/status`)
+- Check `logs/indexing.log` for repeated `Embedding failed after N attempts`
 
 ### Slow indexing
 - The embedding model runs on GPU automatically via Ollama

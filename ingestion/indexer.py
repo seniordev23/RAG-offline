@@ -8,11 +8,11 @@ Supports both full indexing and incremental (new/changed files only).
 
 from __future__ import annotations
 
+import time
 import uuid
 from pathlib import Path
 from typing import List, Optional
 
-from loguru import logger
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
@@ -42,6 +42,13 @@ from ingestion.index_control import (
     reset_progress,
     set_progress,
 )
+from ingestion.logging_setup import get_logger, setup_logging
+from ingestion.ollama_client import check_ollama_health, unload_model
+
+log = get_logger("indexing")
+
+_EMBED_FAILURE = -1
+_OTHER_FAILURE = -2
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -60,7 +67,7 @@ def ensure_collection(client: QdrantClient) -> None:
     """Create the Qdrant collection if it doesn't already exist."""
     existing = [c.name for c in client.get_collections().collections]
     if settings.qdrant_collection in existing:
-        logger.info(f"Collection '{settings.qdrant_collection}' already exists.")
+        log.info("Qdrant collection '{}' already exists", settings.qdrant_collection)
         return
 
     quantization_config = None
@@ -81,9 +88,11 @@ def ensure_collection(client: QdrantClient) -> None:
         ),
         quantization_config=quantization_config,
     )
-    logger.success(
-        f"Created Qdrant collection '{settings.qdrant_collection}' "
-        f"(dim={settings.embed_dim}, quantized={settings.qdrant_quantization})"
+    log.success(
+        "Created Qdrant collection '{}' (dim={}, quantized={})",
+        settings.qdrant_collection,
+        settings.embed_dim,
+        settings.qdrant_quantization,
     )
 
 
@@ -95,48 +104,114 @@ def _ingest_file(
     file_path: Path,
     docs_root: Path,
     client: QdrantClient,
+    *,
+    file_num: int = 0,
+    file_total: int = 0,
 ) -> int:
     """
     Parse, chunk, embed, and upsert one file.
 
-    Returns the number of chunks upserted, or -1 on failure.
+    Returns the number of chunks upserted, ``_EMBED_FAILURE`` on embed failure,
+    or ``_OTHER_FAILURE`` on other failures.
     """
     rel_path = str(file_path.relative_to(docs_root))
     size = file_path.stat().st_size
     md5 = compute_md5(file_path)
+    progress = f"[{file_num}/{file_total}]" if file_total else ""
+    size_kb = size / 1024
+
+    log.info(
+        "{} START {} ({:.1f} KB)",
+        progress,
+        rel_path,
+        size_kb,
+    )
+    t0 = time.perf_counter()
 
     # ── Parse ────────────────────────────────────────────────────────────────
-    text = parse_file(file_path)
-    if text is None:
-        suffix = file_path.suffix.lower()
-        if suffix == ".pdf":
-            msg = "parse_failed: no extractable text (empty or scanned PDF?)"
-        else:
-            msg = "parse_failed: no extractable text"
+    t_parse = time.perf_counter()
+    parsed = parse_file(file_path)
+    parse_s = time.perf_counter() - t_parse
+    if not parsed.ok:
+        msg = parsed.error_detail or "parse_failed: no extractable text"
+        log.error(
+            "{} FAILED {} | stage=parse | {:.2f}s | {}",
+            progress,
+            rel_path,
+            parse_s,
+            msg,
+        )
         mark_error(rel_path, md5, size, msg)
-        return -1
+        return _OTHER_FAILURE
+    text = parsed.text
+    chars = len(text)
 
     # ── Chunk ────────────────────────────────────────────────────────────────
+    t_chunk = time.perf_counter()
     chunks: List[TextChunk] = chunk_text(
         text,
         source_path=file_path,
         chunk_size=settings.chunk_size,
         chunk_overlap=settings.chunk_overlap,
     )
+    chunk_s = time.perf_counter() - t_chunk
     if not chunks:
+        log.error(
+            "{} FAILED {} | stage=chunk | parse={:.2f}s chunk={:.2f}s | no_chunks",
+            progress,
+            rel_path,
+            parse_s,
+            chunk_s,
+        )
         mark_error(rel_path, md5, size, "no_chunks: text parsed but chunker produced nothing")
-        return -1
+        return _OTHER_FAILURE
 
     # ── Embed ────────────────────────────────────────────────────────────────
+    t_embed = time.perf_counter()
     try:
-        vectors = embed_chunks(chunks)
+        vectors = embed_chunks(chunks, source_name=file_path.name)
     except RuntimeError as e:
+        embed_s = time.perf_counter() - t_embed
+        log.error(
+            "{} FAILED {} | stage=embed | parse={:.2f}s chunk={:.2f}s embed={:.2f}s | {}",
+            progress,
+            rel_path,
+            parse_s,
+            chunk_s,
+            embed_s,
+            e,
+        )
         mark_error(rel_path, md5, size, str(e))
-        return -1
+        return _EMBED_FAILURE
+    embed_s = time.perf_counter() - t_embed
 
     if len(vectors) != len(chunks):
+        log.error(
+            "{} FAILED {} | stage=embed | vector_chunk_mismatch ({} vectors, {} chunks)",
+            progress,
+            rel_path,
+            len(vectors),
+            len(chunks),
+        )
         mark_error(rel_path, md5, size, "vector_chunk_mismatch")
-        return -1
+        return _EMBED_FAILURE
+
+    for vector in vectors:
+        if len(vector) != settings.embed_dim:
+            log.error(
+                "{} FAILED {} | stage=embed | vector_dim_mismatch: expected {}, got {}",
+                progress,
+                rel_path,
+                settings.embed_dim,
+                len(vector),
+            )
+            mark_error(
+                rel_path,
+                md5,
+                size,
+                f"vector_dim_mismatch: expected {settings.embed_dim}, got {len(vector)}",
+            )
+            return _EMBED_FAILURE
 
     # ── Build Qdrant points ───────────────────────────────────────────────────
     points: List[PointStruct] = []
@@ -159,16 +234,44 @@ def _ingest_file(
 
     # ── Upsert in batches ────────────────────────────────────────────────────
     upsert_batch = 256
-    for i in range(0, len(points), upsert_batch):
-        batch = points[i : i + upsert_batch]
-        client.upsert(
-            collection_name=settings.qdrant_collection,
-            points=batch,
-            wait=True,
+    t_upsert = time.perf_counter()
+    try:
+        for i in range(0, len(points), upsert_batch):
+            batch = points[i : i + upsert_batch]
+            client.upsert(
+                collection_name=settings.qdrant_collection,
+                points=batch,
+                wait=True,
+            )
+    except Exception as e:
+        upsert_s = time.perf_counter() - t_upsert
+        log.error(
+            "{} FAILED {} | stage=qdrant_upsert | {:.2f}s | {}",
+            progress,
+            rel_path,
+            upsert_s,
+            e,
         )
+        mark_error(rel_path, md5, size, f"qdrant_upsert: {e}")
+        return _OTHER_FAILURE
+    upsert_s = time.perf_counter() - t_upsert
 
     # ── Track ────────────────────────────────────────────────────────────────
     mark_indexed(rel_path, md5, size, len(chunks))
+    total_s = time.perf_counter() - t0
+    log.success(
+        "{} OK {} | {} chunks, {} chars | parse={:.2f}s chunk={:.2f}s "
+        "embed={:.2f}s upsert={:.2f}s total={:.2f}s",
+        progress,
+        rel_path,
+        len(chunks),
+        chars,
+        parse_s,
+        chunk_s,
+        embed_s,
+        upsert_s,
+        total_s,
+    )
     return len(chunks)
 
 
@@ -195,10 +298,41 @@ def run_incremental_index(
 
     docs_root = Path(docs_root)
     if not docs_root.exists():
-        logger.error(f"docs_dir does not exist: {docs_root}")
+        log.error("docs_dir does not exist: {}", docs_root)
         return {"error": f"docs_dir not found: {docs_root}"}
 
-    logger.info(f"Scanning for documents in: {docs_root}")
+    ok, health_msg = check_ollama_health()
+    if not ok:
+        log.error("Aborting index — {}", health_msg)
+        return {"error": health_msg}
+    log.info(health_msg)
+
+    unload_model(settings.llm_model)
+    log.info("Unloaded LLM {} for indexing", settings.llm_model)
+
+    if settings.embed_batch_size > 8:
+        log.warning(
+            "batch_size={} is high for 8GB VRAM — consider EMBED_BATCH_SIZE=8 in .env",
+            settings.embed_batch_size,
+        )
+
+    mode = "force-all" if force_all else "incremental"
+    log.info(
+        "=== Indexing run started | mode={} | docs_dir={} ===",
+        mode,
+        docs_root.resolve(),
+    )
+    log.info(
+        "Config: embed_model={} | batch_size={} | chunk_size={} | overlap={} | "
+        "qdrant={}:{} | collection={}",
+        settings.embed_model,
+        settings.embed_batch_size,
+        settings.chunk_size,
+        settings.chunk_overlap,
+        settings.qdrant_host,
+        settings.qdrant_port,
+        settings.qdrant_collection,
+    )
 
     client = get_qdrant_client()
     ensure_collection(client)
@@ -210,13 +344,13 @@ def run_incremental_index(
             p for p in docs_root.rglob("*")
             if p.is_file() and p.suffix.lower() in ext_set
         ]
-        logger.info(f"Force re-index: {len(files_to_index)} total files found.")
+        log.info("Force re-index: {} total files found", len(files_to_index))
     else:
         files_to_index = list_new_or_changed_files(docs_root, settings.supported_extensions)
-        logger.info(f"Incremental index: {len(files_to_index)} new/changed files.")
+        log.info("Incremental index: {} new/changed files", len(files_to_index))
 
     if not files_to_index:
-        logger.success("Nothing to index — all files are up to date.")
+        log.success("Nothing to index — all files are up to date")
         return {**get_stats(), "indexed_now": 0, "errors_now": 0}
 
     clear_cancel()
@@ -226,52 +360,107 @@ def run_incremental_index(
     indexed_now = 0
     errors_now = 0
     cancelled = False
+    stopped_reason: str | None = None
+    consecutive_embed_failures = 0
+    run_started = time.perf_counter()
+    total_files = len(files_to_index)
 
-    with tqdm(total=len(files_to_index), unit="file", desc="Indexing") as pbar:
+    with tqdm(total=total_files, unit="file", desc="Indexing") as pbar:
         for i, file_path in enumerate(files_to_index):
             if is_cancelled():
                 cancelled = True
-                logger.warning(
-                    f"Indexing cancelled after {indexed_now + errors_now} of "
-                    f"{len(files_to_index)} files."
+                log.warning(
+                    "Indexing cancelled after {} of {} files ({} ok, {} errors)",
+                    i,
+                    total_files,
+                    indexed_now,
+                    errors_now,
                 )
                 break
 
-            set_progress(total=len(files_to_index), processed=i, current_file=file_path.name)
+            set_progress(total=total_files, processed=i, current_file=file_path.name)
             pbar.set_postfix(file=file_path.name[:40])
             try:
-                result = _ingest_file(file_path, docs_root, client)
+                result = _ingest_file(
+                    file_path,
+                    docs_root,
+                    client,
+                    file_num=i + 1,
+                    file_total=total_files,
+                )
                 if result >= 0:
                     indexed_now += 1
+                    consecutive_embed_failures = 0
+                elif result == _EMBED_FAILURE:
+                    errors_now += 1
+                    consecutive_embed_failures += 1
+                    if consecutive_embed_failures >= 3:
+                        stopped_reason = "ollama_unhealthy"
+                        log.error(
+                            "Ollama unhealthy — stopped indexing after {} consecutive "
+                            "embed failures. Restart Ollama and retry.",
+                            consecutive_embed_failures,
+                        )
+                        break
                 else:
                     errors_now += 1
+                    consecutive_embed_failures = 0
             except Exception as e:
-                logger.exception(f"Unexpected error indexing {file_path}: {e}")
+                log.exception(
+                    "Unexpected error indexing {}: {}",
+                    file_path,
+                    e,
+                )
                 rel_path = str(file_path.relative_to(docs_root))
                 size = file_path.stat().st_size
                 md5 = compute_md5(file_path)
                 mark_error(rel_path, md5, size, f"unexpected_error: {e}")
                 errors_now += 1
+                consecutive_embed_failures = 0
             pbar.update(1)
 
-    set_progress(total=len(files_to_index), processed=len(files_to_index), current_file=None)
+    set_progress(total=total_files, processed=total_files, current_file=None)
+    run_elapsed = time.perf_counter() - run_started
 
     stats = get_stats()
-    if cancelled:
-        logger.warning(
-            f"Indexing stopped — {indexed_now} files indexed, "
-            f"{errors_now} errors before cancel."
+    if stopped_reason == "ollama_unhealthy":
+        log.warning(
+            "=== Indexing halted (Ollama unhealthy) | {} ok, {} errors | {:.1f}s elapsed | "
+            "db: {} files, {} chunks ===",
+            indexed_now,
+            errors_now,
+            run_elapsed,
+            stats.get("total_files", 0),
+            stats.get("total_chunks", 0),
+        )
+    elif cancelled:
+        log.warning(
+            "=== Indexing stopped | {} ok, {} errors | {:.1f}s elapsed | "
+            "db: {} files, {} chunks ===",
+            indexed_now,
+            errors_now,
+            run_elapsed,
+            stats.get("total_files", 0),
+            stats.get("total_chunks", 0),
         )
     else:
-        logger.success(
-            f"Indexing complete — {indexed_now} files indexed, "
-            f"{errors_now} errors, {stats.get('total_chunks', 0)} total chunks in DB."
+        log.success(
+            "=== Indexing complete | {} ok, {} errors | {:.1f}s elapsed | "
+            "db: {} files ({} ok, {} err), {} chunks ===",
+            indexed_now,
+            errors_now,
+            run_elapsed,
+            stats.get("total_files", 0),
+            stats.get("ok_files", 0),
+            stats.get("error_files", 0),
+            stats.get("total_chunks", 0),
         )
     return {
         **stats,
         "indexed_now": indexed_now,
         "errors_now": errors_now,
         "cancelled": cancelled,
+        "stopped_reason": stopped_reason,
     }
 
 
@@ -281,6 +470,8 @@ def run_incremental_index(
 
 if __name__ == "__main__":
     import argparse
+
+    setup_logging()
 
     parser = argparse.ArgumentParser(description="RAG Document Indexer")
     parser.add_argument(

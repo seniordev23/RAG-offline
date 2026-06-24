@@ -13,9 +13,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Generator, List, Optional
 
-from loguru import logger
-
 from ingestion.config import settings
+from ingestion.logging_setup import get_logger
+
+log = get_logger("indexing")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -113,7 +114,7 @@ def mark_indexed(filepath: str, md5_hash: str, file_size: int, chunk_count: int)
             (filepath, md5_hash, file_size, chunk_count),
         )
         conn.commit()
-    logger.debug(f"Tracked: {filepath} ({chunk_count} chunks)")
+    log.debug("Tracked: {} ({} chunks)", filepath, chunk_count)
 
 
 def mark_error(filepath: str, md5_hash: str, file_size: int, error: str) -> None:
@@ -133,7 +134,7 @@ def mark_error(filepath: str, md5_hash: str, file_size: int, error: str) -> None
             (filepath, md5_hash, file_size, error),
         )
         conn.commit()
-    logger.warning(f"Marked error: {filepath} — {error}")
+    log.warning("Tracker: error recorded for {} — {}", filepath, error)
 
 
 def get_all_indexed(status: Optional[str] = None) -> List[dict]:
@@ -187,6 +188,33 @@ def delete_record(filepath: str) -> None:
         conn.commit()
 
 
+def get_record(filepath: str) -> Optional[dict]:
+    """Return the tracker record for a file path, if any."""
+    with _get_conn() as conn:
+        row = conn.execute(
+            "SELECT md5_hash, file_size, status, error_message FROM indexed_files WHERE filepath = ?",
+            (filepath,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def is_permanent_error(error_message: Optional[str]) -> bool:
+    """True for parse failures that are unlikely to succeed without file changes."""
+    if not error_message:
+        return False
+    return error_message.startswith("parse_failed:")
+
+
+def should_skip_permanent_error(filepath: str, md5_hash: str, file_size: int) -> bool:
+    """Skip unchanged files that already failed with a permanent parse error."""
+    record = get_record(filepath)
+    if record is None or record["status"] != "error":
+        return False
+    if record["md5_hash"] != md5_hash or record["file_size"] != file_size:
+        return False
+    return is_permanent_error(record.get("error_message"))
+
+
 def list_new_or_changed_files(docs_root: Path, supported_extensions: List[str]) -> List[Path]:
     """
     Walk docs_root and return files that are new or have changed since last index.
@@ -205,6 +233,9 @@ def list_new_or_changed_files(docs_root: Path, supported_extensions: List[str]) 
         md5 = compute_md5(file_path)
 
         if not is_indexed(rel, md5, size):
+            if should_skip_permanent_error(rel, md5, size):
+                log.debug("Skipping permanent error (unchanged): {}", rel)
+                continue
             new_or_changed.append(file_path)
 
     return new_or_changed

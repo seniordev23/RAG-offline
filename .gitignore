@@ -43,6 +43,7 @@ desktop.ini
 ehthumbs.db
 
 # ── Logs / Temp ──────────────────────────────────────────────────
+logs/
 *.log
 *.tmp
 test.json

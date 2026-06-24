@@ -60,7 +60,13 @@ class Settings(BaseSettings):
     )
 
     # ── Ingestion batch size ──────────────────────────────────────────────
-    embed_batch_size: int = Field(default=32)  # chunks per Ollama request
+    embed_batch_size: int = Field(default=8)  # chunks per Ollama request (lower = safer on 8GB VRAM)
+
+    # ── Logging ───────────────────────────────────────────────────────────
+    log_dir: Path = Field(default=Path("logs"), description="Directory for log files")
+    log_level: str = Field(default="INFO", description="Console and file log level")
+    log_rotation: str = Field(default="10 MB", description="Rotate log files at this size")
+    log_retention: str = Field(default="30 days", description="Keep rotated logs for this long")
 
     class Config:
         env_file = ".env"
