@@ -18,6 +18,7 @@ import {
   migrateLocalSessionsToApi,
   sortSessions,
 } from './utils/chatHistory.js'
+import { getEnglishValidationError } from './utils/language.js'
 
 const HINT_QUESTIONS = [
   'What is Biosafety?',
@@ -263,6 +264,12 @@ export default function App() {
     const q = (question || input).trim()
     if (!q || loading) return
 
+    const langError = getEnglishValidationError(q)
+    if (langError) {
+      showToast(langError, 'error')
+      return
+    }
+
     chatAbortRef.current?.abort()
     const abortController = new AbortController()
     chatAbortRef.current = abortController
@@ -368,7 +375,7 @@ export default function App() {
             <div>
               Biosafety &amp; Company Knowledge Assistant
               <div className="header-subtitle">
-                Answers strictly from your indexed documents · No hallucination
+                English only · Answers strictly from your indexed documents · No hallucination
               </div>
             </div>
           </div>
@@ -399,7 +406,7 @@ export default function App() {
                 <div className="big-icon">🧠</div>
                 <h2>Biosafety &amp; Company Knowledge Assistant</h2>
                 <p>
-                  Ask any question about Biosafety documentation.
+                  Ask any question in English about Biosafety documentation.
                   Answers are grounded exclusively in the indexed files.
                 </p>
                 <div className="empty-hints">
@@ -437,7 +444,7 @@ export default function App() {
               placeholder={
                 loading
                   ? 'Generating answer… click Stop to cancel'
-                  : 'Ask a question about your documents… (Enter to send, Shift+Enter for new line)'
+                  : 'Ask a question in English… (Enter to send, Shift+Enter for new line)'
               }
               disabled={loading}
             />

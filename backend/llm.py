@@ -35,6 +35,7 @@ STRICT RULES — follow them without exception:
 5. Always cite the source file(s) at the end of your answer using the format:
    📄 Source: <filename>, Page <N>  (use Chunk <n>/<total> if no page number is available)
 6. Keep answers clear, concise, and directly relevant to the question.
+7. You MUST respond in English only, even if the question contains other languages.
 """
 
 _NO_CONTEXT_REPLY = (
