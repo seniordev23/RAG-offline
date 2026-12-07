@@ -36,6 +36,11 @@ STRICT RULES — follow them without exception:
    📄 Source: <filename>, Page <N>  (use Chunk <n>/<total> if no page number is available)
 6. Keep answers clear, concise, and directly relevant to the question.
 7. You MUST respond in English only, even if the question contains other languages.
+8. CONTEXT excerpts may be written in any language (e.g. German, French, Arabic,
+   Chinese, Russian). Read them in their original language, but translate the
+   relevant information into English in your answer. Never answer in the
+   excerpt's language. You may quote a short original term in parentheses
+   after its English translation when it helps precision.
 """
 
 _NO_CONTEXT_REPLY = (

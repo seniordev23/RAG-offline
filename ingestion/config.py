@@ -44,7 +44,9 @@ class Settings(BaseSettings):
     embed_model: str = Field(default="nomic-embed-text")
     llm_model: str = Field(default="qwen2.5:7b")
 
-    # ── Embedding dimensions (nomic-embed-text = 768) ────────────────────
+    # ── Embedding dimensions (nomic-embed-text = 768, bge-m3 = 1024) ─────
+    # nomic-embed-text is English-only. For documents in other languages use a
+    # multilingual model: EMBED_MODEL=bge-m3, EMBED_DIM=1024, then full re-index.
     embed_dim: int = Field(default=768)
 
     # ── Chunking ──────────────────────────────────────────────────────────
@@ -63,6 +65,23 @@ class Settings(BaseSettings):
     supported_extensions: list[str] = Field(
         default=[".pdf", ".docx", ".doc", ".txt", ".md", ".xlsx", ".xls", ".html", ".htm"]
     )
+
+    # ── OCR for scanned PDFs (Tesseract, offline) ─────────────────────────
+    ocr_enabled: bool = Field(default=True)
+    # Empty = auto-detect (PATH, then C:\Program Files\Tesseract-OCR\tesseract.exe)
+    tesseract_cmd: str = Field(default="")
+    # "auto" = detect each page's script (Latin, Cyrillic, Arabic, Han, ...) and
+    # pick matching language packs. Or a fixed Tesseract list, e.g. "eng+deu+fra".
+    ocr_languages: str = Field(default="auto")
+    # Languages tried for Latin-script pages in auto mode
+    ocr_latin_languages: str = Field(default="eng+fra+deu+spa+ita+por+nld")
+    # When script detection fails (pages with little text), these scripts are
+    # tried after Latin and the most confident OCR result is kept.
+    ocr_fallback_scripts: str = Field(default="Cyrillic,Arabic,Han,Greek,Devanagari")
+    ocr_dpi: int = Field(default=300)
+    # A PDF page with fewer text-layer characters than this is treated as scanned
+    ocr_min_page_chars: int = Field(default=30)
+    ocr_timeout_s: int = Field(default=180)  # per page
 
     # ── Ingestion batch size ──────────────────────────────────────────────
     embed_batch_size: int = Field(default=8)  # chunks per Ollama request (lower = safer on 8GB VRAM)

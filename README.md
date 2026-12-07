@@ -363,8 +363,18 @@ curl http://localhost:6333/collections
 ```
 
 ### "Empty content after parsing: some_file.pdf"
-- The PDF may be image-based (scanned). You'll need OCR.
-- Install `tesseract` and `pytesseract` for OCR support (not included by default).
+- Scanned PDFs are OCR'd automatically with **Tesseract** (offline). Install it
+  (Windows: https://github.com/UB-Mannheim/tesseract/wiki — tick the extra
+  language packs you need, plus "osd"). It is auto-detected on PATH or in
+  `C:\Program Files\Tesseract-OCR\`; otherwise set `TESSERACT_CMD` in `.env`.
+- Only pages without a usable text layer are OCR'd, so mixed PDFs work too.
+- `OCR_LANGUAGES=auto` detects each page's script (Latin, Cyrillic, Arabic,
+  Han, Devanagari, …) and picks matching language packs; or set a fixed list
+  like `eng+deu+fra`. Latin pages use `OCR_LATIN_LANGUAGES`.
+- Questions and answers stay **English-only**; non-English excerpts are
+  translated into English by the LLM. For good retrieval of non-English
+  documents switch to a multilingual embedder (`ollama pull bge-m3`,
+  `EMBED_MODEL=bge-m3`, `EMBED_DIM=1024`) and re-index from scratch.
 
 ### Out of VRAM during embedding
 - Default `EMBED_BATCH_SIZE=8` is tuned for RTX 3070 8GB

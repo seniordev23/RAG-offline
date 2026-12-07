@@ -1,7 +1,8 @@
 """
 Document parser — converts any supported file type to plain text.
 
-Supported: .pdf, .docx, .txt, .md, .xlsx, .html, .htm
+Supported: .pdf (including scanned PDFs via Tesseract OCR), .docx, .txt, .md,
+.xlsx, .html, .htm
 Legacy .doc and .xls are detected and reported with clear errors.
 """
 
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from ingestion.config import settings
 from ingestion.logging_setup import get_logger
 
 log = get_logger("indexing")
@@ -32,83 +34,128 @@ class ParseResult:
 # PDF — try each engine until non-empty text is extracted
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _parse_pdf_plumber(path: Path) -> tuple[str, Optional[str]]:
+# Each engine returns (one text per page — "" for empty pages, error).
+
+def _parse_pdf_plumber(path: Path) -> tuple[list[str], Optional[str]]:
     try:
         import pdfplumber  # type: ignore
 
-        pages: list[str] = []
         with pdfplumber.open(str(path)) as pdf:
-            for i, page in enumerate(pdf.pages):
-                text = page.extract_text(x_tolerance=3, y_tolerance=3)
-                if text:
-                    pages.append(f"[Page {i + 1}]\n{text}")
-        return "\n\n".join(pages), None
+            pages = [
+                page.extract_text(x_tolerance=3, y_tolerance=3) or ""
+                for page in pdf.pages
+            ]
+        return pages, None
     except Exception as e:
-        return "", f"pdfplumber: {e}"
+        return [], f"pdfplumber: {e}"
 
 
-def _parse_pdf_pypdf2(path: Path) -> tuple[str, Optional[str]]:
+def _parse_pdf_pypdf2(path: Path) -> tuple[list[str], Optional[str]]:
     try:
         import PyPDF2  # type: ignore
 
-        pages: list[str] = []
         with open(path, "rb") as f:
             reader = PyPDF2.PdfReader(f)
             if reader.is_encrypted:
                 try:
                     reader.decrypt("")
                 except Exception:
-                    return "", "pypdf2: encrypted PDF (password required)"
-            for i, page in enumerate(reader.pages):
-                text = page.extract_text() or ""
-                if text.strip():
-                    pages.append(f"[Page {i + 1}]\n{text}")
-        return "\n\n".join(pages), None
+                    return [], "pypdf2: encrypted PDF (password required)"
+            pages = [page.extract_text() or "" for page in reader.pages]
+        return pages, None
     except Exception as e:
-        return "", f"pypdf2: {e}"
+        return [], f"pypdf2: {e}"
 
 
-def _parse_pdf_pymupdf(path: Path) -> tuple[str, Optional[str]]:
+def _parse_pdf_pymupdf(path: Path) -> tuple[list[str], Optional[str]]:
     try:
         import fitz  # type: ignore  # pymupdf
 
-        pages: list[str] = []
         with fitz.open(str(path)) as doc:
             if doc.is_encrypted and not doc.authenticate(""):
-                return "", "pymupdf: encrypted PDF (password required)"
-            for i, page in enumerate(doc):
-                text = page.get_text("text") or ""
-                if text.strip():
-                    pages.append(f"[Page {i + 1}]\n{text}")
-        return "\n\n".join(pages), None
+                return [], "pymupdf: encrypted PDF (password required)"
+            pages = [page.get_text("text") or "" for page in doc]
+        return pages, None
     except Exception as e:
-        return "", f"pymupdf: {e}"
+        return [], f"pymupdf: {e}"
+
+
+def _ocr_sparse_pages(path: Path, pages: list[str], errors: list[str]) -> list[str]:
+    """OCR pages whose text layer is missing or too short (scanned pages)."""
+    from ingestion import ocr
+
+    available, reason = ocr.ocr_available()
+    if not pages:
+        try:
+            pages = [""] * ocr.pdf_page_count(path)
+        except Exception as e:
+            errors.append(f"ocr: cannot open PDF ({e})")
+            return pages
+
+    min_chars = settings.ocr_min_page_chars
+    sparse = [i for i, t in enumerate(pages) if len(t.strip()) < min_chars]
+    if not sparse:
+        return pages
+    if not available:
+        if not any(t.strip() for t in pages):
+            errors.append(f"scanned PDF but {reason}")
+        else:
+            log.warning("PDF {}: {} page(s) look scanned but {}", path.name, len(sparse), reason)
+        return pages
+
+    log.info("PDF {}: running OCR on {} of {} page(s)", path.name, len(sparse), len(pages))
+    ocr_texts, ocr_errors = ocr.ocr_pdf_pages(path, sparse)
+    for err in ocr_errors:
+        log.warning("PDF {}: OCR {}", path.name, err)
+    if ocr_errors and not ocr_texts:
+        errors.append("ocr: " + "; ".join(ocr_errors[:3]))
+
+    merged = list(pages)
+    for idx, text in ocr_texts.items():
+        if len(text.strip()) > len(merged[idx].strip()):
+            merged[idx] = text
+    return merged
 
 
 def _parse_pdf(path: Path) -> ParseResult:
-    """Try pdfplumber, PyPDF2, then PyMuPDF until non-empty text is found."""
-    engines: list[tuple[str, Callable[[Path], tuple[str, Optional[str]]]]] = [
+    """
+    Extract the text layer with pdfplumber, PyPDF2, then PyMuPDF (first engine
+    that yields any text wins), then OCR any scanned / text-less pages.
+    """
+    engines: list[tuple[str, Callable[[Path], tuple[list[str], Optional[str]]]]] = [
         ("pdfplumber", _parse_pdf_plumber),
         ("pypdf2", _parse_pdf_pypdf2),
         ("pymupdf", _parse_pdf_pymupdf),
     ]
     errors: list[str] = []
+    pages: list[str] = []
 
     for name, engine in engines:
-        text, err = engine(path)
-        if text.strip():
+        engine_pages, err = engine(path)
+        if any(t.strip() for t in engine_pages):
             if name != "pdfplumber":
                 log.info("PDF {}: extracted text via {}", path.name, name)
-            return ParseResult(text=text)
+            pages = engine_pages
+            break
         if err:
             errors.append(err)
             log.debug("PDF {}: {} failed — {}", path.name, name, err)
         else:
             errors.append(f"{name}: returned empty text")
+        if engine_pages and not pages:
+            pages = engine_pages  # keep page count for OCR
+
+    pages = _ocr_sparse_pages(path, pages, errors)
+
+    text = "\n\n".join(
+        f"[Page {i + 1}]\n{t.strip()}" for i, t in enumerate(pages) if t.strip()
+    )
+    if text:
+        return ParseResult(text=text)
 
     detail = "; ".join(errors) if errors else "all parsers returned empty text"
     return ParseResult(
-        error_detail=f"parse_failed: pdfplumber+pypdf2+pymupdf failed ({detail})",
+        error_detail=f"parse_failed: no text from text layer or OCR ({detail})",
     )
 
 
