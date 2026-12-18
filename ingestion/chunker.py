@@ -1,8 +1,8 @@
 """
 Text chunker — splits a document's plain text into token-bounded chunks.
 
-Uses LangChain's RecursiveCharacterTextSplitter with tiktoken for accurate
-token counting (GPT-2 tokeniser, compatible with nomic-embed-text).
+Uses LangChain's RecursiveCharacterTextSplitter with tiktoken for approximate
+token counting.
 """
 
 from __future__ import annotations
@@ -71,6 +71,7 @@ def chunk_text(
             "\n\n",   # paragraph boundary  (highest priority)
             "\n",     # line boundary
             ". ",     # sentence boundary
+            "。", "！", "？", "؟", "।", "\u200b",
             " ",      # word boundary
             "",       # character boundary  (last resort)
         ],
@@ -134,8 +135,8 @@ def _get_tokenizer():
 
 
 def _token_len(text: str) -> int:
-    """Count tokens in ``text``. Falls back to word count if tiktoken unavailable."""
+    """Count tokens in ``text``. Falls back to character count if tiktoken unavailable."""
     tok = _get_tokenizer()
     if tok == "fallback":
-        return len(text.split())
+        return len(text)
     return len(tok.encode(text, disallowed_special=()))

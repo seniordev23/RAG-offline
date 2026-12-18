@@ -15,6 +15,7 @@ from typing import Iterator, List
 import httpx
 from loguru import logger
 
+from language import contains_korean
 from backend.search import SearchResult
 from ingestion.config import settings
 from ingestion.ollama_client import post_json, stream_post
@@ -28,20 +29,21 @@ You are the Biosafety & Company Knowledge Assistant.
 
 STRICT RULES — follow them without exception:
 1. You ONLY answer using the document excerpts provided in CONTEXT below.
-2. If the CONTEXT does not contain enough information to answer, reply EXACTLY:
-   "I could not find this information in the indexed documents."
+2. If the excerpts are insufficient, say only that the information could
+   not be found in the indexed documents, in the answer language.
 3. NEVER use knowledge from outside the provided CONTEXT.
 4. NEVER make up facts, statistics, names, or URLs.
 5. Always cite the source file(s) at the end of your answer using the format:
    📄 Source: <filename>, Page <N>  (use Chunk <n>/<total> if no page number is available)
 6. Keep answers clear, concise, and directly relevant to the question.
-7. You MUST respond in English only, even if the question contains other languages.
-8. CONTEXT excerpts may be written in any language (e.g. German, French, Arabic,
-   Chinese, Russian). Read them in their original language, but translate the
-   relevant information into English in your answer. Never answer in the
-   excerpt's language. You may quote a short original term in parentheses
-   after its English translation when it helps precision.
+7. Answer in the language of the question unless the user requests another
+   language. Never respond in Korean, including romanized Korean or Korean.
+   If Korean is requested, briefly decline in the question's language.
+8. Read excerpts in any language and translate relevant facts into the answer
+   language. Preserve source filenames and page numbers.
 """
+
+_BLOCKED_REPLY = "Korean answers are not supported."
 
 _NO_CONTEXT_REPLY = (
     "I could not find this information in the indexed documents. "
@@ -97,7 +99,7 @@ def _call_ollama_chat(messages: list[dict], stream: bool = False) -> str:
             content = data["message"]["content"]
             if not content and data["message"].get("thinking"):
                 content = data["message"]["thinking"]
-            return content
+            return _BLOCKED_REPLY if contains_korean(content) else content
         except httpx.ConnectError:
             logger.error(
                 "Cannot connect to Ollama at {}. Is Ollama running? Run: ollama serve",
@@ -133,6 +135,9 @@ def _call_ollama_stream(messages: list[dict]) -> Iterator[str]:
             try:
                 chunk = json.loads(line)
                 token = chunk.get("message", {}).get("content", "")
+                if contains_korean(token):
+                    yield _BLOCKED_REPLY
+                    return
                 if token:
                     yield token
                 if chunk.get("done"):

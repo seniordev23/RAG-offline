@@ -18,7 +18,7 @@ import {
   migrateLocalSessionsToApi,
   sortSessions,
 } from './utils/chatHistory.js'
-import { getEnglishValidationError } from './utils/language.js'
+import { getLanguageValidationError } from './utils/language.js'
 
 const HINT_QUESTIONS = [
   'What is Biosafety?',
@@ -264,7 +264,7 @@ export default function App() {
     const q = (question || input).trim()
     if (!q || loading) return
 
-    const langError = getEnglishValidationError(q)
+    const langError = getLanguageValidationError(q)
     if (langError) {
       showToast(langError, 'error')
       return
@@ -375,7 +375,7 @@ export default function App() {
             <div>
               Biosafety &amp; Company Knowledge Assistant
               <div className="header-subtitle">
-                English only · Answers strictly from your indexed documents · No hallucination
+                All languages except Korean · Answers from your indexed documents
               </div>
             </div>
           </div>
@@ -406,7 +406,7 @@ export default function App() {
                 <div className="big-icon">🧠</div>
                 <h2>Biosafety &amp; Company Knowledge Assistant</h2>
                 <p>
-                  Ask any question in English about Biosafety documentation.
+                  Ask a question about Biosafety documentation.
                   Answers are grounded exclusively in the indexed files.
                 </p>
                 <div className="empty-hints">
@@ -436,6 +436,7 @@ export default function App() {
 
           <div className="input-bar">
             <textarea
+              dir="auto"
               ref={textareaRef}
               rows={1}
               value={input}
@@ -444,7 +445,7 @@ export default function App() {
               placeholder={
                 loading
                   ? 'Generating answer… click Stop to cancel'
-                  : 'Ask a question in English… (Enter to send, Shift+Enter for new line)'
+                  : 'Ask a question… (Enter to send, Shift+Enter for new line)'
               }
               disabled={loading}
             />

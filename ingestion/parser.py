@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from language import without_korean_lines
 from ingestion.config import settings
 from ingestion.logging_setup import get_logger
 
@@ -84,7 +85,6 @@ def _ocr_sparse_pages(path: Path, pages: list[str], errors: list[str]) -> list[s
     """OCR pages whose text layer is missing or too short (scanned pages)."""
     from ingestion import ocr
 
-    available, reason = ocr.ocr_available()
     if not pages:
         try:
             pages = [""] * ocr.pdf_page_count(path)
@@ -96,6 +96,7 @@ def _ocr_sparse_pages(path: Path, pages: list[str], errors: list[str]) -> list[s
     sparse = [i for i, t in enumerate(pages) if len(t.strip()) < min_chars]
     if not sparse:
         return pages
+    available, reason = ocr.ocr_available()
     if not available:
         if not any(t.strip() for t in pages):
             errors.append(f"scanned PDF but {reason}")
@@ -145,7 +146,7 @@ def _parse_pdf(path: Path) -> ParseResult:
         if engine_pages and not pages:
             pages = engine_pages  # keep page count for OCR
 
-    pages = _ocr_sparse_pages(path, pages, errors)
+    pages = [without_korean_lines(t) for t in _ocr_sparse_pages(path, pages, errors)]
 
     text = "\n\n".join(
         f"[Page {i + 1}]\n{t.strip()}" for i, t in enumerate(pages) if t.strip()
@@ -224,15 +225,20 @@ def _parse_xlsx(path: Path) -> ParseResult:
 # HTML
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _decode_text(raw: bytes) -> str:
+    # Short UTF-8 samples can confuse statistical encoding detection.
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        import chardet
+
+        return raw.decode(chardet.detect(raw)["encoding"] or "utf-8", errors="replace")
+
+
 def _parse_html(path: Path) -> ParseResult:
     try:
         from bs4 import BeautifulSoup  # type: ignore
-        import chardet  # type: ignore
-
-        raw = path.read_bytes()
-        detected = chardet.detect(raw)
-        encoding = detected.get("encoding") or "utf-8"
-        html = raw.decode(encoding, errors="replace")
+        html = _decode_text(path.read_bytes())
         soup = BeautifulSoup(html, "lxml")
 
         for tag in soup(["script", "style", "nav", "footer", "header"]):
@@ -253,12 +259,7 @@ def _parse_html(path: Path) -> ParseResult:
 
 def _parse_text(path: Path) -> ParseResult:
     try:
-        import chardet  # type: ignore
-
-        raw = path.read_bytes()
-        detected = chardet.detect(raw)
-        encoding = detected.get("encoding") or "utf-8"
-        text = raw.decode(encoding, errors="replace")
+        text = _decode_text(path.read_bytes())
         if not text.strip():
             return ParseResult(error_detail="parse_failed: text file is empty")
         return ParseResult(text=text)
@@ -310,7 +311,10 @@ def parse_file(path: Path) -> ParseResult:
     result = parser_fn(path)
 
     if result.ok:
-        return ParseResult(text=_normalize_text(result.text))  # type: ignore[arg-type]
+        text = without_korean_lines(result.text or "")
+        if not text.strip():
+            return ParseResult(error_detail="unsupported_language: Korean")
+        return ParseResult(text=_normalize_text(text))
 
     log.warning("Empty content after parsing: {}", path)
     if result.error_detail:

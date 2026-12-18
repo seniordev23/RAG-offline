@@ -1,7 +1,7 @@
 """
-Embedder — converts text chunks into vector embeddings via Ollama.
+Embedder — converts text chunks into vectors locally or through Ollama.
 
-Uses the nomic-embed-text model (768-dim, fast on GPU).
+Uses the configured embedding model for documents and queries.
 Batches requests to avoid GPU memory spikes.
 """
 
@@ -47,10 +47,12 @@ def _is_connection_error(exc: BaseException) -> bool:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _embed_texts(texts: List[str], retries: int = 3) -> List[List[float]]:
-    """
-    Call Ollama's /api/embed endpoint for a list of texts.
-    Returns a list of float vectors (one per text).
-    """
+    """Use the same embedding implementation for document and query vectors."""
+    if settings.embed_backend == "local":
+        from ingestion.local_embeddings import embed
+
+        return embed(texts)
+
     payload = {
         "model": settings.embed_model,
         "input": texts,
@@ -84,7 +86,6 @@ def _embed_texts(texts: List[str], retries: int = 3) -> List[List[float]]:
                 e,
             )
             reset_ollama_client()
-            max_attempts = min(max_attempts, 2)
         except httpx.HTTPStatusError as e:
             logger.error("HTTP error from Ollama (attempt {}): {}", attempt, e)
         except Exception as e:
@@ -97,7 +98,6 @@ def _embed_texts(texts: List[str], retries: int = 3) -> List[List[float]]:
                     e,
                 )
                 reset_ollama_client()
-                max_attempts = min(max_attempts, 2)
             else:
                 logger.error(
                     "Embedding error (attempt {}): {}: {}",

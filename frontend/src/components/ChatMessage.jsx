@@ -21,7 +21,7 @@ export default function ChatMessage({ message, selectedSourceKey, onSourceSelect
       </div>
 
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div className="bubble">
+        <div className="bubble" dir="auto">
           {loading ? (
             <div className="typing-dots">
               <span /><span /><span />

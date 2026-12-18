@@ -1,10 +1,8 @@
 """
-OCR for scanned PDF pages using the Tesseract CLI (fully offline).
+Offline GPU OCR for scanned PDF pages with Tesseract fallback.
 
-Pages are rendered with PyMuPDF and piped to ``tesseract``. In ``auto``
-language mode each page's script (Latin, Cyrillic, Arabic, Han, ...) is first
-detected with Tesseract OSD, and the matching language packs are used, so a
-folder with mixed-language scans works without manual configuration.
+PyMuPDF renders pages. In auto mode Tesseract OSD helps route pages to
+RapidOCR or the installed Tesseract language packs.
 """
 
 from __future__ import annotations
@@ -17,6 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
+from ingestion import gpu_ocr
 from ingestion.config import settings
 from ingestion.logging_setup import get_logger
 
@@ -43,7 +42,6 @@ _SCRIPT_LANGS: dict[str, list[str]] = {
     "Gujarati":   ["guj"],
     "Gurmukhi":   ["pan"],
     "Han":        ["chi_sim", "chi_tra"],
-    "Hangul":     ["kor"],
     "Hebrew":     ["heb"],
     "Japanese":   ["jpn"],
     "Kannada":    ["kan"],
@@ -124,6 +122,8 @@ def _filter_installed(langs: list[str]) -> list[str]:
     available = installed_languages()
     out: list[str] = []
     for lang in langs:
+        if lang.split("/")[-1].lower() in {"kor", "kor_vert", "korean", "hangul", "hangul_vert"}:
+            continue
         if lang in available and lang not in out:
             out.append(lang)
     return out
@@ -167,8 +167,8 @@ def ocr_available() -> tuple[bool, str]:
     """(available, reason) — reason explains why OCR cannot run."""
     if not settings.ocr_enabled:
         return False, "OCR disabled (OCR_ENABLED=false)"
-    if not tesseract_cmd():
-        return False, "Tesseract not found (install it or set TESSERACT_CMD)"
+    if not tesseract_cmd() and gpu_ocr.get_engine() is None:
+        return False, "GPU OCR unavailable and Tesseract not found (install it or set TESSERACT_CMD)"
     return True, ""
 
 
@@ -244,6 +244,8 @@ def _ocr_unknown_script(image_png: bytes, psm: str) -> tuple[str, str, str]:
     best = ("", "", "", -1.0)
     tried: set[str] = set()
     for script in candidates:
+        if script in {"Korean", "Hangul"}:
+            continue
         langs = _langs_for_script(script)
         if langs in tried:
             continue
@@ -269,6 +271,8 @@ def ocr_image(image_png: bytes) -> tuple[str, Optional[str]]:
                 return "", f"tesseract timed out after {settings.ocr_timeout_s}s"
             log.debug("OCR page (fallback): script={} langs={} chars={}", script, langs, len(text))
             return text, None
+        if script in {"Korean", "Hangul"}:
+            return "", "unsupported_language: Korean"
         langs = _langs_for_script(script)
     else:
         script, langs = "", _fixed_langs()
@@ -283,6 +287,19 @@ def ocr_image(image_png: bytes) -> tuple[str, Optional[str]]:
     return out, None
 
 
+def _gpu_page(engine, page) -> tuple[str, Optional[str]]:
+    import fitz
+
+    png = page.get_pixmap(dpi=settings.ocr_gpu_dpi, colorspace=fitz.csGRAY).tobytes("png")
+    if settings.ocr_languages.strip().lower() == "auto":
+        script = _detect_script(png)
+        if script in {"Korean", "Hangul"}:
+            return "", "unsupported_language: Korean"
+        if script not in {"", "Han", "Latin", "Japanese", "Hiragana", "Katakana"} and tesseract_cmd():
+            return "", None
+    return gpu_ocr.recognize(engine, png), None
+
+
 def ocr_pdf_pages(path: Path, page_indexes: list[int]) -> tuple[dict[int, str], list[str]]:
     """
     OCR the given 0-based pages of a PDF.
@@ -293,6 +310,10 @@ def ocr_pdf_pages(path: Path, page_indexes: list[int]) -> tuple[dict[int, str], 
 
     results: dict[int, str] = {}
     errors: list[str] = []
+    # Explicit Tesseract language packs must still be honored.
+    auto = settings.ocr_languages.strip().lower() == "auto"
+    engine = gpu_ocr.get_engine() if auto or not tesseract_cmd() else None
+    gpu_pages = 0
     zoom = settings.ocr_dpi / 72.0
     with fitz.open(str(path)) as doc:
         if doc.is_encrypted and not doc.authenticate(""):
@@ -301,7 +322,25 @@ def ocr_pdf_pages(path: Path, page_indexes: list[int]) -> tuple[dict[int, str], 
             if idx >= doc.page_count:
                 continue
             try:
-                pix = doc[idx].get_pixmap(matrix=fitz.Matrix(zoom, zoom), colorspace=fitz.csGRAY)
+                page = doc[idx]
+                if engine is not None:
+                    try:
+                        text, err = _gpu_page(engine, page)
+                        if err:
+                            errors.append(f"page {idx + 1}: {err}")
+                            continue
+                        if text:
+                            results[idx] = text
+                            gpu_pages += 1
+                            continue
+                    except Exception as exc:
+                        log.warning("GPU OCR failed on page {}, using Tesseract: {}", idx + 1, exc)
+                        engine = None
+                        gpu_ocr.get_engine.cache_clear()
+                if not tesseract_cmd():
+                    errors.append(f"page {idx + 1}: no usable GPU result and Tesseract unavailable")
+                    continue
+                pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), colorspace=fitz.csGRAY)
                 text, err = ocr_image(pix.tobytes("png"))
             except Exception as e:
                 text, err = "", f"ocr page {idx + 1}: {e}"
@@ -309,6 +348,7 @@ def ocr_pdf_pages(path: Path, page_indexes: list[int]) -> tuple[dict[int, str], 
                 errors.append(f"page {idx + 1}: {err}")
             if text.strip():
                 results[idx] = text
+    log.info("OCR {}: {} GPU pages, {} Tesseract pages", path.name, gpu_pages, len(results) - gpu_pages)
     return results, errors
 
 

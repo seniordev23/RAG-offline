@@ -6,6 +6,7 @@ All tuneable knobs live here — edit this file to change behaviour.
 import os
 
 from pathlib import Path
+from typing import Literal
 from pydantic_settings import BaseSettings
 from pydantic import Field
 
@@ -24,7 +25,7 @@ class Settings(BaseSettings):
 
     # Where SQLite tracks which files have been indexed
     tracker_db: Path = Field(
-        default=Path("ingestion/tracker.db"), description="SQLite file-tracker DB"
+        default=Path("ingestion/tracker_multilingual.db"), description="SQLite file-tracker DB"
     )
 
     # Where SQLite stores chat history (syncs across browsers)
@@ -35,19 +36,19 @@ class Settings(BaseSettings):
     # ── Qdrant ────────────────────────────────────────────────────────────
     qdrant_host: str = Field(default="localhost")
     qdrant_port: int = Field(default=6333)
-    qdrant_collection: str = Field(default="rag_documents")
+    qdrant_collection: str = Field(default="rag_documents_multilingual")
     # int8 quantization cuts storage & RAM by ~4× with minimal quality loss
     qdrant_quantization: bool = Field(default=True)
 
     # ── Ollama ────────────────────────────────────────────────────────────
     ollama_base_url: str = Field(default="http://localhost:11434")
-    embed_model: str = Field(default="nomic-embed-text")
+    embed_model: str = Field(default="bge-m3")
+    embed_backend: Literal["local", "ollama"] = "ollama"
+    embed_gguf_path: Path | None = None
+    llama_server_path: Path | None = None
     llm_model: str = Field(default="qwen2.5:7b")
 
-    # ── Embedding dimensions (nomic-embed-text = 768, bge-m3 = 1024) ─────
-    # nomic-embed-text is English-only. For documents in other languages use a
-    # multilingual model: EMBED_MODEL=bge-m3, EMBED_DIM=1024, then full re-index.
-    embed_dim: int = Field(default=768)
+    embed_dim: int = Field(default=1024)
 
     # ── Chunking ──────────────────────────────────────────────────────────
     chunk_size: int = Field(default=512)   # tokens
@@ -68,6 +69,8 @@ class Settings(BaseSettings):
 
     # ── OCR for scanned PDFs (Tesseract, offline) ─────────────────────────
     ocr_enabled: bool = Field(default=True)
+    ocr_gpu: bool = Field(default=True)
+    ocr_gpu_dpi: int = Field(default=150, ge=72, le=600)
     # Empty = auto-detect (PATH, then C:\Program Files\Tesseract-OCR\tesseract.exe)
     tesseract_cmd: str = Field(default="")
     # "auto" = detect each page's script (Latin, Cyrillic, Arabic, Han, ...) and
@@ -84,7 +87,7 @@ class Settings(BaseSettings):
     ocr_timeout_s: int = Field(default=180)  # per page
 
     # ── Ingestion batch size ──────────────────────────────────────────────
-    embed_batch_size: int = Field(default=8)  # chunks per Ollama request (lower = safer on 8GB VRAM)
+    embed_batch_size: int = Field(default=8, ge=1)
 
     # ── Logging ───────────────────────────────────────────────────────────
     log_dir: Path = Field(default=Path("logs"), description="Directory for log files")

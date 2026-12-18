@@ -24,7 +24,7 @@ from flask import Flask, Response, jsonify, request, send_file, stream_with_cont
 from flask_cors import CORS
 
 from backend.chat_store import delete_session, list_sessions, upsert_session
-from backend.language import get_english_validation_error
+from backend.language import get_language_validation_error
 from backend.llm import generate_answer, stream_answer
 from backend.search import SearchResult, collection_info, semantic_search
 from ingestion.config import settings
@@ -140,7 +140,7 @@ def chat():
     if len(question) > 2000:
         return jsonify({"error": "Question exceeds 2000 characters."}), 400
 
-    if lang_error := get_english_validation_error(question):
+    if lang_error := get_language_validation_error(question):
         return jsonify({"error": lang_error}), 400
 
     top_k = data.get("top_k")
@@ -259,6 +259,7 @@ def status():
     return jsonify({
         "api": "ok",
         "ollama_url": settings.ollama_base_url,
+        "embed_backend": settings.embed_backend,
         "qdrant": qdrant_info,
         "indexing": {
             **index_stats,

@@ -3,7 +3,7 @@
 # Used when running Qdrant WITHOUT Docker.
 #
 # Usage:
-#   qdrant.exe --config-path qdrant-config.yaml
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-qdrant.ps1
 # ─────────────────────────────────────────────────────────────────
 
 storage:

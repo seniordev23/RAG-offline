@@ -12,6 +12,7 @@ from typing import List
 from loguru import logger
 from qdrant_client import QdrantClient
 
+from language import contains_korean
 from ingestion.chunker import _extract_page_numbers
 from ingestion.config import settings
 from ingestion.embedder import embed_query
@@ -90,6 +91,9 @@ def semantic_search(
     results: List[SearchResult] = []
     for hit in hits:
         payload = hit.payload or {}
+        # Older collections may still contain Korean excerpts.
+        if contains_korean(payload.get("text", "")):
+            continue
         results.append(
             SearchResult(
                 text=payload.get("text", ""),

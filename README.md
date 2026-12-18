@@ -18,6 +18,7 @@
 9. [Project Structure](#structure)
 10. [Troubleshooting](#troubleshooting)
 11. [Performance Tips](#performance)
+12. [Supported languages](#supported-languages)
 
 ---
 
@@ -31,7 +32,7 @@
 │    ├── PDF / DOCX / TXT / MD / XLSX / HTML                           │
 │    │                                                                 │
 │    ▼                                                                 │
-│  [Parser] → [Chunker 512 tokens] → [nomic-embed-text 768-dim]        │
+│  [Parser] → [Chunker 512 tokens] → [bge-m3 1024-dim        ]        │
 │                                            │                         │
 │                                            ▼                         │
 │                                     [Qdrant DB]  ←── disk + int8    │
@@ -98,23 +99,26 @@ DOCS_DIR=D:/MyDocuments/docs
 
 1. Go to https://github.com/qdrant/qdrant/releases/latest
 2. Download `qdrant-x86_64-pc-windows-msvc.zip`
-3. Unzip it anywhere, e.g. `e:\qdrant\`
+3. Extract qdrant.exe into the project root.
+4. From the project root, install the official dashboard once while online.
 
-**Run Qdrant using the project config:**
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-qdrant-dashboard.ps1
+~~~
 
-```cmd
-e:\qdrant\qdrant.exe --config-path e:\MyProjects\20260521_AI_Research\RAG_offline\qdrant-config.yaml
-```
+The installer verifies the dashboard archive and places its files in the
+local static folder. For offline deployment, copy the complete static folder
+alongside qdrant.exe. Start Qdrant from the project root so it finds those files.
 
-> **Tip:** Add `qdrant.exe` to your system PATH, then you can simply run from the project root:
-> ```cmd
-> qdrant.exe --config-path qdrant-config.yaml
-> ```
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-qdrant.ps1
+~~~
 
-Verify Qdrant is running: http://localhost:6333/dashboard
-
-> ℹ️ No changes to `.env` or any Python code needed — the binary uses the same
-> `localhost:6333` port. Your existing `qdrant_storage/` data is preserved.
+Open [Qdrant Dashboard](http://localhost:6333/dashboard). If it returns 404
+while [the collections API](http://localhost:6333/collections) works, check
+that `static/index.html` exists in the launch directory. Stop Qdrant with
+Ctrl+C in its terminal and start it again after installing the dashboard.
+The native configuration stores collections in `C:/qdrant_storage`.
 
 ### Step 5 — Install and start Ollama
 
@@ -124,7 +128,7 @@ Then pull the required models (run in a new terminal):
 
 ```cmd
 :: Embedding model (~274 MB)
-ollama pull nomic-embed-text
+ollama pull bge-m3
 
 :: Answer LLM (~2.5 GB, fits in 8GB VRAM with plenty of room to spare)
 ollama pull qwen3.5:4b
@@ -147,11 +151,11 @@ cd ..
 
 ## 🚀 Running the System <a name="running"></a>
 
-You need **3 terminal windows**:
+Use one terminal for each service you need to start.
 
 ### Terminal 1 — Qdrant (if not already started)
 ```cmd
-e:\qdrant\qdrant.exe --config-path e:\MyProjects\20260521_AI_Research\RAG_offline\qdrant-config.yaml
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-qdrant.ps1
 ```
 
 ### Terminal 2 — Flask Backend
@@ -264,7 +268,7 @@ When you add new documents to your `docs/` folder:
 
 **No LLM retraining needed. Ever.**
 
-The file tracker database is at `ingestion/tracker.db` (SQLite).
+The file tracker database is at `ingestion/tracker_multilingual.db` (SQLite).
 
 ---
 
@@ -275,7 +279,9 @@ Edit `.env` to change any setting:
 | Variable | Default | Description |
 |---|---|---|
 | `DOCS_DIR` | `docs` | Your documents root folder |
-| `EMBED_MODEL` | `nomic-embed-text` | Ollama embedding model |
+| `EMBED_BACKEND` | `local` in .env.example | Standalone llama.cpp or `ollama` (when unset) |
+| `EMBED_MODEL` | `bge-m3` | Embedding model |
+| `EMBED_DIM` | `1024` | Vector dimensions for BGE-M3 |
 | `EMBED_BATCH_SIZE` | `8` | Chunks per embed request (lower = safer on 8GB VRAM) |
 | `LLM_MODEL` | `qwen3.5:4b` | Ollama answer model |
 | `CHUNK_SIZE` | `512` | Tokens per chunk |
@@ -318,7 +324,7 @@ RAG_offline/
 │   ├── config.py               ← All settings (reads .env)
 │   ├── parser.py               ← PDF/DOCX/XLSX/HTML/TXT → text
 │   ├── chunker.py              ← Split text into 512-token chunks
-│   ├── embedder.py             ← nomic-embed-text via Ollama
+│   ├── embedder.py             ← Local or Ollama embeddings
 │   ├── file_tracker.py         ← SQLite: track indexed files by hash
 │   └── indexer.py              ← Orchestrate pipeline + CLI entry point
 │
@@ -339,7 +345,7 @@ RAG_offline/
 │   └── package.json
 │
 ├── qdrant_storage/             ← Qdrant persistent storage (auto-created)
-└── ingestion/tracker.db        ← SQLite file tracker (auto-created)
+└── ingestion/tracker_multilingual.db        ← SQLite file tracker (auto-created)
 ```
 
 ---
@@ -354,16 +360,53 @@ ollama serve
 curl http://localhost:11434/api/tags
 ```
 
+### Qdrant socket error 10048
+
+Windows reports this error when a second process tries to use an occupied
+port. Use the launcher below. If Qdrant is already ready, it prints the
+dashboard URL and exits. Continue with the backend and frontend. If it starts
+Qdrant, leave that terminal open. To identify a conflicting process, run
+`netstat -ano | findstr ":6333 :6334"` and check the listening PID in Task Manager.
+
 ### "Qdrant collection not found"
 ```cmd
 # Make sure Qdrant binary is running:
-e:\qdrant\qdrant.exe --config-path qdrant-config.yaml
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-qdrant.ps1
 # Check Qdrant:
 curl http://localhost:6333/collections
 ```
 
+### GPU acceleration for scanned PDFs
+
+On Windows x64, install the updated dependencies in the project's virtual
+environment with `python -m pip install -r requirements.txt`. Restart the backend
+after updating. RapidOCR includes local models for text detection, orientation
+and recognition. No model download is needed during indexing.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `OCR_GPU` | `true` | Try GPU OCR. Set to `false` to use Tesseract only. |
+| `OCR_GPU_DPI` | `150` | Render resolution for GPU OCR. Raise it for small print. |
+| `OCR_DPI` | `300` | Render resolution for Tesseract. |
+
+With `OCR_LANGUAGES=auto`, ONNX Runtime selects the high-performance DirectML
+adapter on Windows. The loader also accepts a CUDA provider if installed
+with RapidOCR on another platform. Check `logs/indexing.log` for `GPU OCR ready`
+and the per-file GPU and Tesseract page counts. Without a usable GPU, the
+existing Tesseract pipeline runs automatically.
+
+Tesseract detects scripts when its OSD pack is available. The GPU path tries
+Han, Japanese, Latin and unidentified pages. Other scripts, low-confidence
+results and GPU errors fall back to Tesseract. Explicit language packs such as
+`OCR_LANGUAGES=eng+fra` select Tesseract when installed. Keep Tesseract and
+your language packs installed for multilingual fallback.
+
+Use `nvidia-smi` to monitor the local embedding worker and `ollama ps`
+to check chat inference. File reading, PDF rendering, script detection,
+chunking, tracking and database writes use the CPU and storage.
+
 ### "Empty content after parsing: some_file.pdf"
-- Scanned PDFs are OCR'd automatically with **Tesseract** (offline). Install it
+- Install **Tesseract** for offline script detection and CPU fallback
   (Windows: https://github.com/UB-Mannheim/tesseract/wiki — tick the extra
   language packs you need, plus "osd"). It is auto-detected on PATH or in
   `C:\Program Files\Tesseract-OCR\`; otherwise set `TESSERACT_CMD` in `.env`.
@@ -371,10 +414,6 @@ curl http://localhost:6333/collections
 - `OCR_LANGUAGES=auto` detects each page's script (Latin, Cyrillic, Arabic,
   Han, Devanagari, …) and picks matching language packs; or set a fixed list
   like `eng+deu+fra`. Latin pages use `OCR_LATIN_LANGUAGES`.
-- Questions and answers stay **English-only**; non-English excerpts are
-  translated into English by the LLM. For good retrieval of non-English
-  documents switch to a multilingual embedder (`ollama pull bge-m3`,
-  `EMBED_MODEL=bge-m3`, `EMBED_DIM=1024`) and re-index from scratch.
 
 ### Out of VRAM during embedding
 - Default `EMBED_BATCH_SIZE=8` is tuned for RTX 3070 8GB
@@ -382,41 +421,33 @@ curl http://localhost:6333/collections
 - Or close other GPU-using apps
 - Avoid chatting while a large initial index is running (both models compete for VRAM)
 
-### Many `llama-server.exe` processes in `nvidia-smi`
-This is **not normal** — a healthy Ollama setup shows 1–2 workers, not dozens.
+### Embedding connection resets on Windows
 
-**Cause:** Ollama worker leak under GPU memory pressure. Failed or hung embed requests can spawn new `llama-server.exe` processes without cleaning up old ones. Your indexing code runs sequentially; the leak is on the Ollama side.
+If indexing reports `WinError 10054`, compare the timestamp in
+`logs/indexing.log` with `%LOCALAPPDATA%\Ollama\app.log`. An Ollama exit
+at the same time indicates a server crash. The reset alone does not establish
+a memory problem.
 
-**Symptom in logs:** `[WinError 10054] An existing connection was forcibly closed by the remote host` in `logs/errors.log` — Ollama is resetting connections under VRAM stress.
+Set `EMBED_BACKEND=local` for BGE-M3. Indexing and search then share a
+standalone llama.cpp worker on a private loopback port with a per-process
+API key. This bypasses Ollama's HTTP service for embeddings. Ollama still
+generates chat answers. The first request includes model startup time.
+The worker exits after indexing or when the Python process exits normally.
 
-**Fix:**
-```cmd
-# 1. Stop indexing (UI Stop button or):
-curl -X POST http://localhost:8000/api/reindex/stop
-
-# 2. Kill all Ollama workers
-taskkill /F /IM llama-server.exe /IM ollama.exe
-
-# 3. Restart once
-ollama serve
-
-# 4. Verify (should respond in <1s)
-curl http://localhost:11434/api/tags
-```
-
-**Prevent recurrence:**
-- Keep `EMBED_BATCH_SIZE=8` in `.env` — **restart the Flask backend** after changing `.env` (settings load at startup; verify `batch_size=8` in `logs/indexing.log`)
-- Set Windows **System Environment Variables** before `ollama serve`:
-  - `OLLAMA_NUM_PARALLEL=1`
-  - `OLLAMA_MAX_LOADED_MODELS=1`
-- The app unloads the chat LLM before indexing and serializes all Ollama requests
-- **Circuit breaker:** indexing stops automatically after 3 consecutive embed failures (check `stopped_reason: ollama_unhealthy` in `/api/status`)
-- Check `logs/indexing.log` for repeated `Embedding failed after N attempts`
-
-### Slow indexing
-- The embedding model runs on GPU automatically via Ollama
-- Check GPU usage: `nvidia-smi`
-- If GPU is idle, ensure Ollama uses CUDA: check Ollama logs
+1. Run `ollama pull bge-m3` once if the weights are missing. The worker looks
+   for the BGE-M3 manifest and weights in the project’s `model_data` directory,
+   then in `OLLAMA_MODELS` or the user's `.ollama/models`. To supply the GGUF
+   directly, set `EMBED_GGUF_PATH` to its absolute path.
+2. On Windows the worker uses
+   `%LOCALAPPDATA%\Programs\Ollama\lib\ollama\llama-server.exe` when available.
+   Otherwise install a compatible llama.cpp server on PATH or set
+   `LLAMA_SERVER_PATH` to the executable. Keep its GPU libraries alongside it.
+3. Restart Flask. Check `embed_backend` in `/api/status` and inspect
+   `logs/local-embeddings.log` for worker errors. The model runs offline.
+   GPU offloading is automatic when the runtime supports the GPU.
+4. Keep the same BGE-M3 weights and 1024 dimensions for indexing and search.
+   Use a new collection and tracker if changing models. For other models or
+   an installation without llama.cpp, set `EMBED_BACKEND=ollama`.
 
 ### Re-index not detecting new files
 - Ensure new files are inside the `DOCS_DIR` folder
@@ -492,6 +523,51 @@ curl -X POST http://localhost:8000/api/chat \
   -d '{"question": "What is Biosafety?", "top_k": 6}'
 ```
 
+## Supported languages
+
+Questions, answers and document indexing accept **all languages except Korean**.
+The assistant answers in the question’s language by default. You can request a
+different supported language, even when the source documents use another one.
+
+Examples of supported languages include the following. There is no allowlist.
+
+- English, Spanish, French, German, Italian, Portuguese, Dutch, Swedish, Danish, Norwegian, Finnish and Icelandic
+- Polish, Czech, Slovak, Hungarian, Romanian, Croatian, Serbian, Bulgarian, Ukrainian, Russian and Greek
+- Chinese (Simplified and Traditional), Japanese, Vietnamese, Thai, Khmer, Lao, Burmese, Indonesian, Malay and Filipino
+- Hindi, Bengali, Marathi, Urdu, Gujarati, Punjabi, Tamil, Telugu, Kannada, Malayalam, Sinhala and Nepali
+- Arabic, Hebrew, Persian, Turkish, Armenian, Georgian, Kazakh and Uzbek
+- Amharic, Swahili, Hausa, Yoruba, Zulu and Afrikaans
+
+The app rejects questions containing Korean and blocks Korean in generated
+answers. Indexing skips lines containing Korean, including mixed-language lines.
+Other lines in the same file remain eligible. Automatic OCR skips pages detected
+as Korean. Romanized Korean and text using only shared Chinese characters cannot
+be reliably distinguished by this script check.
+
+Retrieval and answer quality depend on the embedding and chat models. Scans
+require matching Tesseract language packs. See [OCR setup](#troubleshooting).
+System errors and the fixed message for zero search results remain in English.
+
+### Upgrading an existing index
+
+BGE-M3 uses 1024-dimensional vectors. Keep the old index intact by setting
+these values in `.env` and using a fresh collection and tracker together.
+
+```dotenv
+EMBED_BACKEND=local
+EMBED_MODEL=bge-m3
+EMBED_DIM=1024
+QDRANT_COLLECTION=rag_documents_multilingual
+TRACKER_DB=ingestion/tracker_multilingual.db
+```
+
+With Ollama and Qdrant running, run these commands from the project root
+in the activated Python environment, then restart the backend.
+
+```cmd
+ollama pull bge-m3
+python -m ingestion.indexer --force-all
+```
 ---
 
 ## 🔒 Security Notes
@@ -503,4 +579,4 @@ curl -X POST http://localhost:8000/api/chat \
 
 ---
 
-*Built with: Qdrant · Ollama · Flask · React · nomic-embed-text · Qwen3.5*
+*Built with: Qdrant · Ollama · Flask · React · bge-m3 · Qwen3.5*

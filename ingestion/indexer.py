@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
 from typing import List, Optional
 
@@ -24,6 +25,7 @@ from qdrant_client.models import (
 )
 from tqdm import tqdm
 
+from ingestion import gpu_ocr
 from ingestion.chunker import TextChunk, chunk_text
 from ingestion.config import settings
 from ingestion.embedder import embed_chunks
@@ -301,14 +303,13 @@ def run_incremental_index(
         log.error("docs_dir does not exist: {}", docs_root)
         return {"error": f"docs_dir not found: {docs_root}"}
 
-    ok, health_msg = check_ollama_health()
-    if not ok:
-        log.error("Aborting index — {}", health_msg)
-        return {"error": health_msg}
-    log.info(health_msg)
-
-    unload_model(settings.llm_model)
-    log.info("Unloaded LLM {} for indexing", settings.llm_model)
+    if settings.embed_backend == "ollama":
+        ok, health_msg = check_ollama_health()
+        if not ok:
+            log.error("Aborting index — {}", health_msg)
+            return {"error": health_msg}
+        log.info(health_msg)
+        unload_model(settings.llm_model)
 
     if settings.embed_batch_size > 8:
         log.warning(
@@ -323,8 +324,9 @@ def run_incremental_index(
         docs_root.resolve(),
     )
     log.info(
-        "Config: embed_model={} | batch_size={} | chunk_size={} | overlap={} | "
+        "Config: backend={} | embed_model={} | batch_size={} | chunk_size={} | overlap={} | "
         "qdrant={}:{} | collection={}",
+        settings.embed_backend,
         settings.embed_model,
         settings.embed_batch_size,
         settings.chunk_size,
@@ -353,6 +355,12 @@ def run_incremental_index(
         log.success("Nothing to index — all files are up to date")
         return {**get_stats(), "indexed_now": 0, "errors_now": 0}
 
+    if settings.embed_backend == "local":
+        from ingestion.local_embeddings import model_path, server_path, shutdown
+
+        model_path()  # Validate the offline model before spending time on OCR.
+        server_path()
+
     clear_cancel()
     reset_progress()
     set_progress(total=len(files_to_index), processed=0)
@@ -365,7 +373,10 @@ def run_incremental_index(
     run_started = time.perf_counter()
     total_files = len(files_to_index)
 
-    with tqdm(total=total_files, unit="file", desc="Indexing") as pbar:
+    with ExitStack() as cleanup, tqdm(total=total_files, unit="file", desc="Indexing") as pbar:
+        cleanup.callback(gpu_ocr.get_engine.cache_clear)
+        if settings.embed_backend == "local":
+            cleanup.callback(shutdown)
         for i, file_path in enumerate(files_to_index):
             if is_cancelled():
                 cancelled = True
@@ -395,10 +406,9 @@ def run_incremental_index(
                     errors_now += 1
                     consecutive_embed_failures += 1
                     if consecutive_embed_failures >= 3:
-                        stopped_reason = "ollama_unhealthy"
+                        stopped_reason = "embedding_unhealthy"
                         log.error(
-                            "Ollama unhealthy — stopped indexing after {} consecutive "
-                            "embed failures. Restart Ollama and retry.",
+                            "Stopped indexing after {} consecutive embedding failures.",
                             consecutive_embed_failures,
                         )
                         break
@@ -423,9 +433,9 @@ def run_incremental_index(
     run_elapsed = time.perf_counter() - run_started
 
     stats = get_stats()
-    if stopped_reason == "ollama_unhealthy":
+    if stopped_reason == "embedding_unhealthy":
         log.warning(
-            "=== Indexing halted (Ollama unhealthy) | {} ok, {} errors | {:.1f}s elapsed | "
+            "=== Indexing halted (embedding failures) | {} ok, {} errors | {:.1f}s elapsed | "
             "db: {} files, {} chunks ===",
             indexed_now,
             errors_now,
